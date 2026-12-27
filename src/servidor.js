@@ -5,6 +5,8 @@
    Um objeto só, o "mundo", guarda todos os jogadores num banco SQLite e
    resolve uma chamada por vez, então duas pessoas nunca compram a mesma peça.
    Honras, trocas, moeda e proteção são decididas aqui, nunca pelo navegador.
+   Quem está no jogo fica ligado por um canal ao vivo (/api/ao-vivo) e recebe
+   recados e avisos na hora; quem está fora recebe na barra do celular.
    ============================================================================ */
 import { DurableObject } from 'cloudflare:workers';
 
@@ -42,6 +44,16 @@ const TABELAS = [
   `create table if not exists cofre(dono text primary key, s text not null, rv integer not null, em integer not null, ap text not null, ts integer not null default 0, g text not null default '', n integer not null default 0, c integer not null default 0, ant text, ant_em integer, ant_n integer, ant_c integer)`,
   `create table if not exists chave(h text primary key, dono text not null, em integer not null)`,
   `create table if not exists resgate(cod text primary key, dono text not null unique, em integer not null)`,
+  /* conversa da união, até onde cada um leu, propostas de troca, celulares que recebem avisos e as chaves do servidor */
+  `create table if not exists papo(id integer primary key autoincrement, un integer not null, jog integer not null, t text not null default 'm', tx text not null default '', em integer not null)`,
+  `create index if not exists papo_un on papo(un,id desc)`,
+  `create table if not exists lido(jog integer primary key, papo integer not null default 0)`,
+  `create table if not exists troca(id integer primary key autoincrement, de integer not null, para integer not null, dk text not null, dn integer not null, qk text not null, qn integer not null, st integer not null default 0, em integer not null)`,
+  `create index if not exists troca_de on troca(de,st)`,
+  `create index if not exists troca_para on troca(para,st)`,
+  `create table if not exists push(ep text primary key, jog integer not null, p text not null, a text not null, em integer not null, toque integer not null default 0)`,
+  `create index if not exists push_jog on push(jog)`,
+  `create table if not exists cfg(k text primary key, v text not null)`,
   `create table if not exists lanc(id integer primary key autoincrement, jog integer not null, n integer not null, mot text not null, ref text, em integer not null)`,
 ];
 
@@ -75,6 +87,40 @@ function nomeOk(t, max) {
   return FEIO.test(l) ? null : s;
 }
 
+/* recado livre: sem link, sem palavrão pesado, até 200 letras */
+const PALAVRAO = /^(caralh|porras?$|bucet|xoxot|piroc|cuza|viad(o|os|a|as|inho|inhos)$|fdp$|putas?$|putos?$|arrombad|estupr|pedof|nazis|foder|fodas|merdas?$)/;
+const LINK = /(https?:\/\/|www\.)\S+|\b[\w-]+\.(com|net|org|br|gg|ly|xyz|tk)\b\S*|\b[\w-]+\.[a-z]{2,8}\/\S*/gi;
+function limpa(t) {
+  return txt(t).replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200).replace(LINK, '[link]')
+    .replace(/[0-9A-Za-zÀ-ÖØ-öø-ÿ]+/g, w => PALAVRAO.test(w.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[0134578]/g, c => TROCA[c])) ? w[0] + '***' : w);
+}
+
+/* ---------------------------------------------------------------- avisos na barra do celular (Web Push) */
+const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const deB64 = t => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const junta = (...l) => { const o = new Uint8Array(l.reduce((a, x) => a + x.length, 0)); let i = 0; for (const x of l) { o.set(x, i); i += x.length; } return o; };
+const bytes = t => new TextEncoder().encode(t);
+/* só os serviços de aviso dos navegadores conhecidos */
+const CARTEIRO = /^https:\/\/(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[a-z0-9-]+\.push\.apple\.com|[a-z0-9.-]+\.notify\.windows\.com)\//;
+const hkdf = async (sal, ikm, info, n) => new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: sal, info }, await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']), n * 8));
+/* fecha o aviso para que só o celular da pessoa consiga ler */
+export async function fecha8291(texto, p256dh, auth) {
+  const dele = deB64(p256dh), par = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']), meu = new Uint8Array(await crypto.subtle.exportKey('raw', par.publicKey));
+  const seg = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: await crypto.subtle.importKey('raw', dele, { name: 'ECDH', namedCurve: 'P-256' }, false, []) }, par.privateKey, 256));
+  const ikm = await hkdf(deB64(auth), seg, junta(bytes('WebPush: info\0'), dele, meu), 32), sal = crypto.getRandomValues(new Uint8Array(16));
+  const cek = await hkdf(sal, ikm, bytes('Content-Encoding: aes128gcm\0'), 16), non = await hkdf(sal, ikm, bytes('Content-Encoding: nonce\0'), 12);
+  const c = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: non }, await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['encrypt']), junta(bytes(texto), new Uint8Array([2]))));
+  return junta(sal, new Uint8Array([0, 0, 16, 0, 65]), meu, c);
+}
+/* o que cada mensagem diz na barra do celular */
+const AVISO = {
+  ataque: d => d.r === 'ganhou' ? ['Sua base foi atacada!', d.de.nome + ' venceu e levou itens.'] : d.r === 'fuga' ? ['Sua base foi atacada!', d.de.nome + ' atacou e fugiu.'] : ['Sua base resistiu!', d.de.nome + ' atacou e não conseguiu.'],
+  venda: d => ['Venda na sua loja', d.de.nome + ' comprou de você. Venha receber as fichas.'], compra: d => ['Sua loja comprou', d.de.nome + ' vendeu o que você queria.'],
+  presente: d => ['Chegou um presente', d.de.nome + ' mandou itens para você.'], pedido: d => ['Pedido para entrar', d.de.nome + ' quer entrar na sua união.'],
+  aceito: d => ['Você entrou na união', 'Agora você faz parte da ' + d.un + '.'], troca: d => ['Proposta de troca', d.de.nome + ' quer trocar com você.'],
+  trocou: d => ['Troca feita', d.de.nome + ' aceitou a sua troca.'], trocano: d => [d.v ? 'Troca sem resposta' : 'Troca recusada', 'O que você ofereceu voltou.'], reliquia: d => ['Relíquias', 'Você recebeu ' + d.n + ' relíquias.'],
+};
+
 /* ================================================================ o mundo */
 export class Mundo extends DurableObject {
   constructor(ctx, env) {
@@ -83,18 +129,76 @@ export class Mundo extends DurableObject {
     this.ritmo = new Map();   // chamadas por minuto de cada jogador
     this.novas = new Map();   // contas e jogos novos por endereço no dia
     this.guarda = new Map();  // rankings guardados por alguns segundos
-    ctx.blockConcurrencyWhile(async () => { for (const q of TABELAS) this.sql.exec(q); });
+    this.fala = new Map();    // recados por pessoa
+    this.selo = new Map();    // carimbo de cada serviço de aviso, vale algumas horas
+    this.fila = [];           // o que avisar depois que a chamada termina
+    ctx.blockConcurrencyWhile(async () => {
+      for (const q of TABELAS) this.sql.exec(q);
+      /* os recados antigos da união entram na conversa */
+      if (!this.one("select 1 as x from cfg where k='papo'")) ctx.storage.transactionSync(() => { this.all("insert into papo(un,jog,t,tx,em) select un,jog,case t when 'frase' then 'f' else 'e' end,coalesce(json_extract(d,'$.n'),''),em from un_mur where t in('frase','entrou') order by id"); this.all("insert into cfg(k,v) values('papo','1')"); });
+    });
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
   all(q, ...a) { return this.sql.exec(q, ...a).toArray(); }
   one(q, ...a) { return this.sql.exec(q, ...a).toArray()[0] || null; }
   jog(id) { return this.one('select * from jog where id=?', id); }
   porPub(id) { return typeof id === 'string' ? this.one('select * from jog where pub=? and ban=0', id) : null; }
 
-  /* cada chamada acontece inteira ou não acontece */
-  porta(p, h, ip) {
-    try { return this.ctx.storage.transactionSync(() => this.faz(p, h, ip, Date.now())); }
-    catch (e) { if (e instanceof Pare) return er(e.e); console.error(p && p.f, e && (e.stack || e)); return er('dados'); }
+  /* cada chamada acontece inteira ou não acontece; os avisos só saem depois que ela deu certo */
+  async porta(p, h, ip, site) {
+    if (p.f === 'push_chave') await this.chaves();
+    this.fila = []; let r;
+    try { r = this.ctx.storage.transactionSync(() => this.faz(p, h, ip, Date.now())); }
+    catch (e) { this.fila = []; if (e instanceof Pare) return er(e.e); console.error(p && p.f, e && (e.stack || e)); return er('dados'); }
+    const q = this.fila; this.fila = []; for (const x of q) this.espalha(x, site);
+    return r;
   }
+
+  /* ---------------------------------------------------------------- canal ao vivo */
+  async fetch(req) {
+    if (req.headers.get('Upgrade') !== 'websocket') return new Response('Aqui só entra o jogo.', { status: 426 });
+    const t = Date.now(), l = this.ctx.getWebSockets(); if (l.length > 8000) return new Response('Cheio', { status: 503 });
+    /* quem abriu o canal e não disse quem é em meio minuto sai */
+    for (const w of l) { const q = w.deserializeAttachment(); if (!q || !q.j && t - q.em > 30000) try { w.close(1008, 'conta'); } catch (e) { /* já fechou */ } }
+    const [a, b] = Object.values(new WebSocketPair()); this.ctx.acceptWebSocket(b); b.serializeAttachment({ em: t }); return new Response(null, { status: 101, webSocket: a });
+  }
+  async webSocketMessage(ws, m) {
+    if (typeof m !== 'string' || m.length > 300) return ws.close(1008, 'dados'); const o = ler(m, null), a = ws.deserializeAttachment(); if (!obj(o)) return ws.close(1008, 'dados');
+    /* já entrou: só avisa até onde leu a conversa */
+    if (a && a.j) { if (Number.isSafeInteger(o.li) && o.li > 0) this.leu(a.j, o.li); return; }
+    if (typeof o.tk !== 'string' || o.tk.length < 32 || o.tk.length > 128) return ws.close(1008, 'conta');
+    const h0 = await sha(o.tk), dv = this.one('select dono from chave where h=?', h0), j = this.one('select id,ban from jog where tk=?', dv ? dv.dono : h0); if (!j || j.ban) return ws.close(1008, 'conta');
+    ws.serializeAttachment({ j: j.id }); for (const w of this.ligados(j.id).filter(w => w !== ws).slice(4)) w.close(1000, 'outro');
+    this.all('update jog set visto=? where id=?', Date.now(), j.id); ws.send('{"t":"oi"}');
+  }
+  webSocketClose(ws) { const a = ws.deserializeAttachment(); if (a && a.j) this.all('update jog set visto=? where id=?', Date.now(), a.j); try { ws.close(); } catch (e) { /* já fechou */ } }
+  webSocketError(ws) { try { ws.close(); } catch (e) { /* já fechou */ } }
+  ligados(id) { return this.ctx.getWebSockets().filter(w => { const a = w.deserializeAttachment(); return a && a.j === id && w.readyState === 1; }); }
+  leu(j, i) { this.all('insert into lido(jog,papo) values(?,?) on conflict(jog) do update set papo=max(papo,excluded.papo)', j, i); }
+  /* v: o que o jogo aberto recebe; b: [título, texto, grupo, tela] para a barra do celular de quem está fora */
+  espalha(x, site) {
+    const l = this.ligados(x.j); for (const w of l) try { w.send(JSON.stringify(x.v)); } catch (e) { /* caiu */ }
+    if (l.length || !x.b) return;
+    this.ctx.waitUntil(this.empurra(x.j, x.b, site).catch(e => console.error('aviso', e && (e.stack || e))));
+  }
+  async chaves() {
+    if (this.vk) return this.vk; let c = this.one("select v from cfg where k='vapid'");
+    if (!c) { const k = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']); this.all("insert into cfg(k,v) values('vapid',?) on conflict(k) do nothing", JSON.stringify({ pub: b64(await crypto.subtle.exportKey('raw', k.publicKey)), prv: await crypto.subtle.exportKey('jwk', k.privateKey) })); c = this.one("select v from cfg where k='vapid'"); }
+    const v = ler(c.v, {}); return this.vk = { pub: v.pub, key: await crypto.subtle.importKey('jwk', v.prv, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']) };
+  }
+  async empurra(j, b, site) {
+    /* os dois celulares mais novos da pessoa; conversa animada não enche a barra: um aviso a cada 45 segundos */
+    const t = Date.now(), l = this.all('select * from push where jog=? order by em desc limit 2', j).filter(s => b[2] !== 'papo' || t - s.toque > 45000); if (!l.length) return;
+    if (b[2] === 'papo') for (const s of l) this.all('update push set toque=? where ep=?', t, s.ep);
+    const k = await this.chaves(), corpo = JSON.stringify({ t: b[0], b: b[1], g: b[2], u: b[3] });
+    for (const s of l) {
+      const aud = new URL(s.ep).origin; let q = this.selo.get(aud);
+      if (!q || q[1] < t) { const c = b64(bytes('{"typ":"JWT","alg":"ES256"}')) + '.' + b64(bytes(JSON.stringify({ aud, exp: Math.floor(t / 1000) + 12 * 3600, sub: site }))); q = [c + '.' + b64(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, k.key, bytes(c))), t + 9 * 36e5]; this.selo.set(aud, q); }
+      const r = await this.carteiro(s.ep, { method: 'POST', headers: { ttl: '86400', urgency: b[2] === 'papo' ? 'normal' : 'high', topic: b[2], 'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream', authorization: `vapid t=${q[0]}, k=${k.pub}` }, body: await fecha8291(corpo, s.p, s.a) });
+      if (r.status === 404 || r.status === 410) this.all('delete from push where ep=?', s.ep); else if (r.status >= 400) console.error('aviso recusado', r.status);
+    }
+  }
+  carteiro(u, o) { return fetch(u, o); }
 
   /* o que os outros podem ver de um jogador */
   cartao(j) {
@@ -104,12 +208,22 @@ export class Mundo extends DurableObject {
   eu(j) {
     const l = j.un ? this.one('select id from un where id=? and lider=?', j.un, j.id) : null;
     return { ...this.cartao(j), rel: j.rel, adm: !!j.adm, fic: j.fic, own: ler(j.own, []), dvit: j.dvit, dder: j.dder,
-      msgs: this.one('select count(*) as n from msg where jog=? and lida=0', j.id).n, lider: !!l, peds: l ? this.one('select count(*) as n from un_ped where un=?', l.id).n : 0 };
+      msgs: this.one('select count(*) as n from msg where jog=? and lida=0', j.id).n, lider: !!l, papo: this.novos(j), peds: l ? this.one('select count(*) as n from un_ped where un=?', l.id).n : 0 };
   }
   avisa(j, t, d, a) {
     this.all('insert into msg(jog,t,d,a,em) values(?,?,?,?,?)', j, t, JSON.stringify(d || {}), a ? JSON.stringify(a) : null, Date.now());
     this.all('delete from msg where id in(select id from msg where jog=? and (a is null or rec=1) order by id desc limit -1 offset 60)', j);
+    const f = AVISO[t]; this.fila.push({ j, v: { t: 'msg', m: { t, d: d || {}, a: a || null }, n: this.one('select count(*) as n from msg where jog=? and lida=0', j).n }, b: f ? [...f(d || {}), t, t === 'pedido' ? 'ped' : t === 'aceito' ? 'un' : 'msg'] : null });
   }
+  /* todo mundo da união fica sabendo na hora */
+  roda(u, v, menos, b) { for (const g of this.all('select id from jog where un=? and ban=0', u)) this.fila.push({ j: g.id, v, b: g.id === menos ? null : b }); }
+  diz(u, j, t, tx, em) {
+    const i = this.one('insert into papo(un,jog,t,tx,em) values(?,?,?,?,?) returning id', u, j.id, t, tx, em).id; this.leu(j.id, i);
+    this.all('delete from papo where id in(select id from papo where un=? order by id desc limit -1 offset 300)', u);
+    const m = { i, t, tx, em, de: j.pub, nome: j.nome }, n = this.one('select nome from un where id=?', u).nome;
+    this.roda(u, { t: 'papo', m }, j.id, t === 'e' ? null : [n, j.nome + ': ' + (t === 'f' ? 'mandou um recado' : t === 'p' ? 'pediu um item' : tx), 'papo', 'un']); return m;
+  }
+  novos(j) { return j.un ? this.one('select count(*) as n from papo where un=? and jog<>? and id>coalesce((select papo from lido where jog=?),0)', j.un, j.id, j.id).n : 0; }
   lojaDe(j) { const l = t => this.all('select id as i,k,n,p from loja where jog=? and t=? order by id', j, t); return { v: l('v'), c: l('c') }; }
   reliquias(j, q, m, r) {
     this.all('update jog set rel=rel+? where id=?', q, j);
@@ -203,6 +317,8 @@ export class Mundo extends DurableObject {
           if (this.one('select 1 as x from jog where nomel=? and id<>?', n.toLowerCase(), j.id)) return er('nome_usado');
           this.all('update jog set nome=?,nomel=?,abr=? where id=?', n, n.toLowerCase(), a, j.id);
         }
+        /* proposta parada há três dias volta sozinha */
+        this.volta(this.all('update troca set st=4 where de=? and st=0 and em<? returning *', j.id, t - 3 * DIA), 1);
         return euOk();
       }
       case 'base': {
@@ -265,10 +381,52 @@ export class Mundo extends DurableObject {
         return { ok: true, recebe: r, loja: this.lojaDe(o.id) };
       }
 
+      /* ------------------------------------------------ conversa da união */
+      case 'papo': {
+        if (!j.un) return er('sumiu'); const d = int(p.de, 0), l = this.all('select p.id as i,p.t,p.tx,p.em,g.pub as de,g.nome from papo p join jog g on g.id=p.jog where p.un=? and p.id>? order by p.id desc limit 80', j.un, d).reverse();
+        if (l.length) this.leu(j.id, l[l.length - 1].i); return { ok: true, l, agora: t };
+      }
+      case 'papo_diz': {
+        if (!j.un) return er('sumiu'); if (!this.passa(this.fala, j.id, 12, 30000, t)) return er('calma');
+        if (p.n != null) { const n = int(p.n); if (n < 0 || n > 40) return er('dados'); return { ok: true, m: this.diz(j.un, j, 'f', String(n), t) }; }
+        const x = limpa(p.tx); return x ? { ok: true, m: this.diz(j.un, j, 'm', x, t) } : er('dados');
+      }
+      case 'papo_apaga': {
+        const u = this.one('select id,lider from un where id=?', j.un || 0); if (!u) return er('sumiu');
+        const m = this.one('delete from papo where id=? and un=? and (jog=? or ?=1) returning id', int(p.i), u.id, j.id, u.lider === j.id ? 1 : 0); if (!m) return er('sumiu'); this.roda(u.id, { t: 'papo_x', i: m.id }); return { ok: true };
+      }
+
+      /* ------------------------------------------------ troca direta entre membros: o que é oferecido fica guardado até a resposta */
+      case 'troca_por': {
+        const o = this.porPub(p.id), dn = int(p.dn), qn = int(p.qn); if (!o || o.id === j.id || !j.un || o.un !== j.un) return er('sumiu');
+        if (!chave(p.dk) || !chave(p.qk) || p.dk === p.qk || dn < 1 || dn > 9999 || qn < 1 || qn > 9999) return er('dados'); if (!this.passa(this.fala, 't' + j.id, 12, 60000, t)) return er('calma');
+        if (this.one('select count(*) as n from troca where de=? and st=0', j.id).n >= 6 || this.one('select count(*) as n from troca where para=? and st=0', o.id).n >= 20) return er('cheia');
+        const x = this.one('insert into troca(de,para,dk,dn,qk,qn,em) values(?,?,?,?,?,?,?) returning id', j.id, o.id, p.dk, dn, p.qk, qn, t); this.avisa(o.id, 'troca', { de: this.cartao(j), i: x.id, dk: p.dk, dn, qk: p.qk, qn }, null); return { ok: true, i: x.id };
+      }
+      case 'troca_ok': case 'troca_no': {
+        const s = f === 'troca_ok', x = this.one('update troca set st=? where id=? and para=? and st=0 returning *', s ? 1 : 2, int(p.i), j.id); if (!x) return er('acabou'); const d = { de: this.cartao(j), dk: x.dk, dn: x.dn, qk: x.qk, qn: x.qn };
+        this.avisa(x.de, s ? 'trocou' : 'trocano', d, s ? { [x.qk]: x.qn } : { [x.dk]: x.dn }); return s ? { ok: true, recebe: { [x.dk]: x.dn }, paga: { [x.qk]: x.qn } } : { ok: true };
+      }
+      case 'troca_tirar': { const x = this.one('update troca set st=3 where id=? and de=? and st=0 returning *', int(p.i), j.id); return x ? { ok: true, volta: { [x.dk]: x.dn } } : er('acabou'); }
+      case 'trocas': {
+        const o = p.com ? this.porPub(p.com) : null;
+        return { ok: true, agora: t, est: o && j.un && o.un === j.un ? ler(o.est, {}) : null, l: this.all('select t.*,g.pub,g.nome,g.abr from troca t join jog g on g.id=case when t.de=?1 then t.para else t.de end where (t.de=?1 or t.para=?1) and t.st=0 order by t.id desc limit 40', j.id).map(x => ({ i: x.id, minha: x.de === j.id, com: { id: x.pub, nome: x.nome, abr: x.abr }, dk: x.dk, dn: x.dn, qk: x.qk, qn: x.qn, em: x.em })) };
+      }
+
+      /* ------------------------------------------------ avisos na barra do celular */
+      case 'push_chave': return { ok: true, k: this.vk.pub };
+      case 'push_liga': {
+        const e = txt(p.ep); if (e.length > 700 || !CARTEIRO.test(e) || !/^[\w-]{86,88}$/.test(txt(p.p)) || !/^[\w-]{20,24}$/.test(txt(p.a))) return er('dados');
+        this.all('insert into push(ep,jog,p,a,em) values(?,?,?,?,?) on conflict(ep) do update set jog=excluded.jog,p=excluded.p,a=excluded.a,em=excluded.em', e, j.id, p.p, p.a, t);
+        this.all('delete from push where ep in(select ep from push where jog=? order by em desc limit -1 offset 5)', j.id); return { ok: true };
+      }
+      case 'push_desliga': this.all('delete from push where ep=? and jog=?', txt(p.ep), j.id); return { ok: true };
+
       /* ------------------------------------------------ mensagens */
       case 'msgs': {
         const l = this.all('select * from msg where jog=? order by id desc limit 60', j.id).map(g => ({ i: g.id, t: g.t, d: ler(g.d, {}), a: g.a ? ler(g.a, null) : null, lida: !!g.lida, rec: !!g.rec, em: g.em }));
-        this.all('update msg set lida=1 where jog=? and lida=0', j.id); return { ok: true, msgs: l, agora: t };
+        for (const m of l) if (m.t === 'troca') m.st = (this.one('select st from troca where id=?', int(m.d.i, 0)) || { st: 3 }).st;
+        if (p.ver !== true) this.all('update msg set lida=1 where jog=? and lida=0', j.id); return { ok: true, msgs: l, agora: t };
       }
       case 'receber': {
         const l = p.todos === true || p.todos === 'true' ? this.all('update msg set rec=1,lida=1 where jog=? and rec=0 and a is not null returning a', j.id) : this.all('update msg set rec=1,lida=1 where jog=? and rec=0 and a is not null and id=? returning a', j.id, int(p.i));
@@ -321,47 +479,47 @@ export class Mundo extends DurableObject {
       case 'un_entrar': {
         if (j.un) return er('ja_tem'); const u = this.one('select * from un where id=?', int(p.id)); if (!u) return er('sumiu');
         if (this.one('select count(*) as n from jog where un=?', u.id).n >= 20) return er('cheia');
-        if (u.aberta) { this.all('update jog set un=? where id=?', u.id, j.id); this.all('delete from un_ped where jog=?', j.id); this.all("insert into un_mur(un,jog,t,em) values(?,?,'entrou',?)", u.id, j.id, t); return euOk(); }
+        if (u.aberta) { this.all('update jog set un=? where id=?', u.id, j.id); this.all('delete from un_ped where jog=?', j.id); this.chegou(u.id, this.jog(j.id), t); return euOk(); }
         if (!this.one('select 1 as x from un_ped where un=? and jog=?', u.id, j.id)) { this.all('insert into un_ped(un,jog,em) values(?,?,?)', u.id, j.id, t); this.avisa(u.lider, 'pedido', { de: this.cartao(j) }, null); }
         return euOk({ pediu: true });
       }
       case 'un_ver': {
         if (!j.un) return { ok: true, un: null }; const u = this.one('select * from un where id=?', j.un); if (!u) return { ok: true, un: null }; const sou = u.lider === j.id;
-        return { ok: true, agora: t, un: { id: u.id, nome: u.nome, sig: u.sig, emb: u.emb, cor: u.cor, aberta: !!u.aberta, sou,
-          m: this.all('select * from jog where un=? order by hon desc', u.id).map(g => ({ ...this.cartao(g), lider: g.id === u.lider, eu: g.id === j.id, visto: g.visto })),
+        return { ok: true, agora: t, un: { id: u.id, nome: u.nome, sig: u.sig, emb: u.emb, cor: u.cor, aberta: !!u.aberta, sou, papo: this.novos(j),
+          m: this.all('select * from jog where un=? order by hon desc', u.id).map(g => ({ ...this.cartao(g), lider: g.id === u.lider, eu: g.id === j.id, visto: g.visto, on: this.ligados(g.id).length > 0 })),
           ped: sou ? this.all('select g.* from un_ped q join jog g on g.id=q.jog where q.un=? order by q.em', u.id).map(g => this.cartao(g)) : [],
           mur: this.all('select w.id as i,w.t,w.d,w.em,g.pub as de,g.nome from un_mur w join jog g on g.id=w.jog where w.un=? order by w.id desc limit 40', u.id).map(w => ({ ...w, d: ler(w.d, {}) })) } };
       }
       case 'un_aceitar': case 'un_recusar': case 'un_tirar': {
         const u = this.one('select * from un where lider=?', j.id); if (!u) return er('lider'); const o = this.porPub(p.id); if (!o || o.id === j.id) return er('sumiu');
-        if (f === 'un_tirar') { if (o.un === u.id) { this.all('update jog set un=null where id=?', o.id); this.avisa(o.id, 'saiu', { un: u.nome }, null); } return { ok: true }; }
+        if (f === 'un_tirar') { if (o.un === u.id) { this.all('update jog set un=null where id=?', o.id); this.avisa(o.id, 'saiu', { un: u.nome }, null); this.saiu(u.id, o.id); } return { ok: true }; }
         const q = this.one('delete from un_ped where un=? and jog=? returning jog', u.id, o.id);
         if (q && f === 'un_aceitar') {
           if (o.un || this.one('select count(*) as n from jog where un=?', u.id).n >= 20) return er('cheia');
-          this.all('update jog set un=? where id=?', u.id, o.id); this.all('delete from un_ped where jog=?', o.id); this.all("insert into un_mur(un,jog,t,em) values(?,?,'entrou',?)", u.id, o.id, t); this.avisa(o.id, 'aceito', { un: u.nome }, null);
+          this.all('update jog set un=? where id=?', u.id, o.id); this.all('delete from un_ped where jog=?', o.id); this.chegou(u.id, this.jog(o.id), t); this.avisa(o.id, 'aceito', { un: u.nome }, null);
         }
         return { ok: true };
       }
       case 'un_sair': {
         const u = j.un ? this.one('select * from un where id=?', j.un) : null; if (!u) return er('sumiu'); this.all('update jog set un=null where id=?', j.id);
-        if (u.lider === j.id) { const n = this.one('select id from jog where un=? order by hon desc limit 1', u.id); if (n) this.all('update un set lider=? where id=?', n.id, u.id); else for (const q of ['delete from un where id=?', 'delete from un_mur where un=?', 'delete from un_ped where un=?']) this.all(q, u.id); }
-        return euOk();
+        if (u.lider === j.id) { const n = this.one('select id from jog where un=? order by hon desc limit 1', u.id); if (n) this.all('update un set lider=? where id=?', n.id, u.id); else for (const q of ['delete from un where id=?', 'delete from un_mur where un=?', 'delete from un_ped where un=?', 'delete from papo where un=?']) this.all(q, u.id); }
+        this.saiu(u.id, j.id); return euOk();
       }
       case 'un_porta': this.all('update un set aberta=? where lider=?', p.aberta === false ? 0 : 1, j.id); return { ok: true };
       case 'un_mural': {
         if (!j.un) return er('sumiu'); if (this.one('select count(*) as n from un_mur where jog=? and em>?', j.id, t - 60000).n >= 6) return er('calma');
         const n = int(p.n); let d;
-        if (p.t === 'frase') { if (n < 0 || n > 40) return er('dados'); d = { n }; }
+        if (p.t === 'frase') { if (n < 0 || n > 40) return er('dados'); this.diz(j.un, j, 'f', String(n), t); return { ok: true }; }
         else if (p.t === 'pedido') { if (!chave(p.k) || n < 1 || n > 999) return er('dados'); d = { k: p.k, n, f: 0 }; this.all("delete from un_mur where id in(select id from un_mur where jog=? and t='pedido' order by id desc limit -1 offset 2)", j.id); }
         else return er('dados');
         this.all('insert into un_mur(un,jog,t,d,em) values(?,?,?,?,?)', j.un, j.id, p.t, JSON.stringify(d), t);
-        this.all('delete from un_mur where id in(select id from un_mur where un=? order by id desc limit -1 offset 80)', j.un); return { ok: true };
+        this.all('delete from un_mur where id in(select id from un_mur where un=? order by id desc limit -1 offset 80)', j.un); this.diz(j.un, j, 'p', JSON.stringify({ k: d.k, n }), t); this.roda(j.un, { t: 'un' }); return { ok: true };
       }
       case 'un_dar': {
         const n = int(p.n); let o = null; if (!j.un || n < 1 || n > 9999 || !chave(p.k)) return er('dados');
         if (p.i != null) {
           const w = this.one("select * from un_mur where id=? and un=? and t='pedido'", int(p.i), j.un), d = w && ler(w.d, {}); if (!w || d.k !== p.k || d.n - d.f < n) return er('acabou');
-          o = this.jog(w.jog); if (!o || o.id === j.id) return er('sumiu'); if (this.cheio(o.id)) return er('cheia'); d.f += n; this.all('update un_mur set d=? where id=?', JSON.stringify(d), w.id);
+          o = this.jog(w.jog); if (!o || o.id === j.id) return er('sumiu'); if (this.cheio(o.id)) return er('cheia'); d.f += n; this.all('update un_mur set d=? where id=?', JSON.stringify(d), w.id); this.roda(j.un, { t: 'un' });
         } else { o = this.porPub(p.id); if (!o || o.un !== j.un || o.id === j.id) return er('sumiu'); if (this.cheio(o.id)) return er('cheia'); }
         this.avisa(o.id, 'presente', { de: this.cartao(j), k: p.k, n }, { [p.k]: n }); return { ok: true };
       }
@@ -369,6 +527,11 @@ export class Mundo extends DurableObject {
     if (f.startsWith('adm_')) return j.adm ? this.admin(f, p, j, t) : er('adm');
     return er('funcao');
   }
+  /* troca sem resposta: o que foi oferecido volta para quem ofereceu. v: 1 passou do prazo, 2 alguém saiu da união */
+  volta(l, v) { for (const x of l) this.avisa(x.de, 'trocano', { de: this.cartao(this.jog(x.para)), dk: x.dk, dn: x.dn, qk: x.qk, qn: x.qn, v }, { [x.dk]: x.dn }); }
+  saiu(u, id) { this.volta(this.all('update troca set st=4 where st=0 and (de=?1 or para=?1) returning *', id), 2); this.roda(u, { t: 'un' }); }
+  /* quem chega começa a ler dali em diante */
+  chegou(u, j, t) { this.all('delete from lido where jog=?', j.id); this.diz(u, j, 'e', '', t); this.roda(u, { t: 'un' }); }
   /* caixa de presentes com teto, para ninguém encher a dos outros */
   cheio(id) { return this.one('select count(*) as n from msg where jog=? and rec=0 and a is not null', id).n >= 200; }
 
@@ -396,7 +559,7 @@ export class Mundo extends DurableObject {
         const o = this.one('select * from jog where pub=? or nomel=?', txt(p.id).toUpperCase(), txt(p.id).toLowerCase()), n = int(p.n); if (!o) return er('sumiu'); if (n < 1 || n > 1e6) return er('dados');
         this.reliquias(o.id, n, 'admin', j.pub); this.avisa(o.id, 'reliquia', { n }, null); return { ok: true, nome: o.nome, rel: o.rel + n };
       }
-      case 'adm_ban': this.all('update jog set ban=? where pub=? and adm=0', p.v === false ? 0 : 1, txt(p.id).toUpperCase()); this.guarda.clear(); break;
+      case 'adm_ban': { const o = this.one('update jog set ban=? where pub=? and adm=0 returning id,ban', p.v === false ? 0 : 1, txt(p.id).toUpperCase()); if (o && o.ban) for (const w of this.ligados(o.id)) w.close(1008, 'conta'); this.guarda.clear(); break; }
       case 'adm_nome': { const o = this.one('select * from jog where pub=?', txt(p.id).toUpperCase()); if (!o) return er('sumiu'); const n = 'Jogador ' + o.pub.slice(0, 5); this.all('update jog set nome=?,nomel=?,abr=? where id=?', n, n.toLowerCase(), 'Refúgio ' + o.pub.slice(0, 5), o.id); this.guarda.clear(); break; }
       case 'adm_ver': return { ok: true, jog: this.one('select count(*) as n from jog').n, hoje: this.one('select count(*) as n from jog where visto>?', t - DIA).n, cods: this.all('select cod as c,n,usados>=usos as u from cod order by criado desc limit 30').map(c => ({ ...c, u: !!c.u })) };
       default: return er('funcao');
@@ -407,9 +570,15 @@ export class Mundo extends DurableObject {
 
 /* ================================================================ entrada */
 const manda = o => new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+/* endereço de quem abriu o canal */
+const casa = o => { try { return new URL(o).host; } catch (e) { return ''; } };
 export default {
   async fetch(req, env) {
     const u = new URL(req.url);
+    if (u.pathname === '/api/ao-vivo') {
+      const o = req.headers.get('origin'); if (req.headers.get('upgrade') !== 'websocket' || o && casa(o) !== u.host) return new Response('Aqui só entra o jogo.', { status: 426 });
+      return env.MUNDO.get(env.MUNDO.idFromName('mundo')).fetch(req);
+    }
     if (u.pathname !== '/api') return env.ASSETS ? env.ASSETS.fetch(req) : new Response('Não encontrado', { status: 404 });
     if (req.method !== 'POST' || !(req.headers.get('content-type') || '').includes('application/json')) return new Response('Aqui só entra o jogo.', { status: 405 });
     if (+(req.headers.get('content-length') || 0) > TAM) return manda(er('grande'));
@@ -421,6 +590,6 @@ export default {
     const h = await sha(p.tk); delete p.tk; delete p.ch; delete p.cod;
     if (p.f === 'resgate') { const c = sorteia(12); p.cod = c.match(/.{4}/g).join('-'); p.ch = await sha(c); }
     else if (p.f === 'codigo' || p.f === 'trazer') p.ch = await sha(txt(p.c).replace(/[^A-Za-z0-9]/g, '').toUpperCase());
-    return manda(await env.MUNDO.get(env.MUNDO.idFromName('mundo')).porta(p, h, req.headers.get('cf-connecting-ip') || ''));
+    return manda(await env.MUNDO.get(env.MUNDO.idFromName('mundo')).porta(p, h, req.headers.get('cf-connecting-ip') || '', u.origin));
   },
 };

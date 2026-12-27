@@ -5,7 +5,8 @@ Jogo 3D de sobrevivência zumbi para jogar no navegador, no celular ou no comput
 | Pasta | O que tem |
 | --- | --- |
 | `public/` | o jogo: a página, os ícones e as letras |
-| `src/servidor.js` | o servidor do modo online: contas, ataques, honras, lojas, mensagens e uniões |
+| `public/sw.js` | os avisos na barra do celular quando o jogo está fechado |
+| `src/servidor.js` | o servidor do modo online: contas, ataques, honras, lojas, trocas, mensagens e uniões com chat |
 | `wrangler.jsonc` | a configuração do Cloudflare |
 
 ## Como colocar no ar
@@ -18,4 +19,5 @@ Jogo 3D de sobrevivência zumbi para jogar no navegador, no celular ou no comput
 Depois disso, cada mudança enviada para a branch `main` entra no ar sozinha.
 
 O jogo e o servidor ficam no mesmo endereço: a página na raiz e o modo online em `/api`.
+Com o jogo aberto, recados e avisos chegam na hora por `/api/ao-vivo`.
 Os dados dos jogadores ficam no Cloudflare, no objeto `Mundo`, e não neste repositório.
