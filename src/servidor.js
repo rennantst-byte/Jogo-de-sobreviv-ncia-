@@ -38,6 +38,10 @@ const TABELAS = [
   `create table if not exists pac(id integer primary key autoincrement, n integer not null, preco text not null, link text, ativo integer not null default 1)`,
   `create table if not exists cod(cod text primary key, n integer not null, usos integer not null default 1, usados integer not null default 0, por integer, criado integer not null)`,
   `create table if not exists cod_uso(cod text not null, jog integer not null, em integer not null, primary key(cod,jog))`,
+  /* o jogo salvo de cada pessoa, com a cópia do dia anterior; os outros celulares da mesma pessoa; o código para continuar em outro celular */
+  `create table if not exists cofre(dono text primary key, s text not null, rv integer not null, em integer not null, ap text not null, ts integer not null default 0, g text not null default '', n integer not null default 0, c integer not null default 0, ant text, ant_em integer, ant_n integer, ant_c integer)`,
+  `create table if not exists chave(h text primary key, dono text not null, em integer not null)`,
+  `create table if not exists resgate(cod text primary key, dono text not null unique, em integer not null)`,
   `create table if not exists lanc(id integer primary key autoincrement, jog integer not null, n integer not null, mot text not null, ref text, em integer not null)`,
 ];
 
@@ -77,7 +81,7 @@ export class Mundo extends DurableObject {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.ritmo = new Map();   // chamadas por minuto de cada jogador
-    this.novas = new Map();   // contas criadas por endereço no dia
+    this.novas = new Map();   // contas e jogos novos por endereço no dia
     this.guarda = new Map();  // rankings guardados por alguns segundos
     ctx.blockConcurrencyWhile(async () => { for (const q of TABELAS) this.sql.exec(q); });
   }
@@ -133,21 +137,60 @@ export class Mundo extends DurableObject {
   /* ranking guardado por 15 segundos, para muita gente poder olhar ao mesmo tempo */
   lista(k, f) { const t = Date.now(), g = this.guarda.get(k); if (g && t - g.t < 15000) return g.l; const l = f(); this.guarda.set(k, { t, l }); return l; }
 
-  faz(p, h, ip, t) {
-    const f = p.f; let j = this.one('select * from jog where tk=?', h);
+  /* quantas vezes no intervalo; passou do limite, espera. No celular muita gente divide o mesmo endereço, então o teto por endereço é alto */
+  passa(m, k, max, ms, t) {
+    const g = m.get(k); if (g && t - g.t < ms) { if (g.n >= max) return false; g.n++; return true; }
+    if (m.size > 5000) m.clear(); m.set(k, { t, n: 1 }); return true;
+  }
+
+  /* ---------------------------------------------------------------- jogo salvo */
+  cofre(f, p, h, h0, ip, t) {
+    const a = this.one('select rv,em,ap,ts,g,n,c,ant_em,ant_n,ant_c from cofre where dono=?', h);
+    switch (f) {
+      /* só o resumo: serve para saber qual jogo é o mais novo */
+      case 'nuvem': return { ok: true, agora: t, rv: a ? a.rv : 0, em: a ? a.em : 0, ts: a ? a.ts : 0, meu: !!a && a.ap === h0, n: a ? a.n : 0, c: a ? a.c : 0, ant: a && a.ant_em ? { em: a.ant_em, n: a.ant_n, c: a.ant_c } : null };
+      case 'guardar': {
+        const s = txt(p.s), g = txt(p.g).slice(0, 24), ts = int(p.ts, 0), n = lim(int(p.n, 0), 0, 9999), c = lim(int(p.c, 0), 0, 9999); if (s.length > 300000 || !/^RZ[01]\.[0-9a-z]{1,8}\.[0-9a-z]{1,8}\.[\w!$]+$/.test(s)) return er('dados');
+        if (!a) { if (ip && !this.passa(this.novas, 's' + ip, 400, DIA, t)) return er('calma'); this.all('insert into cofre(dono,s,rv,em,ap,ts,g,n,c) values(?,?,1,?,?,?,?,?,?)', h, s, t, h0, ts, g, n, c); return { ok: true, agora: t, rv: 1, em: t }; }
+        /* outro celular salvou depois da última vez que este olhou: quem decide é a pessoa. Se foi este mesmo, a resposta só não chegou porque a página fechou */
+        if (p.forca !== true && a.ap !== h0 && a.rv !== int(p.de, 0)) return { ok: false, e: 'novo', rv: a.rv, em: a.em, n: a.n, c: a.c };
+        /* guarda a cópia anterior uma vez por dia, quando começa outro jogo ou quando a pessoa troca de propósito */
+        if (p.forca === true || a.g !== g || !a.ant_em || t - a.ant_em > DIA) this.all('update cofre set ant=s,ant_em=em,ant_n=n,ant_c=c where dono=?', h);
+        this.all('update cofre set s=?,rv=rv+1,em=?,ap=?,ts=?,g=?,n=?,c=? where dono=?', s, t, h0, ts, g, n, c, h); return { ok: true, agora: t, rv: a.rv + 1, em: t };
+      }
+      case 'pegar': {
+        if (!a) return er('vazio'); if (p.ant === true) { const b = this.one('select ant as s,ant_em as em from cofre where dono=?', h); return b.s ? { ok: true, s: b.s, em: b.em, rv: a.rv } : er('vazio'); }
+        return { ok: true, s: this.one('select s from cofre where dono=?', h).s, rv: a.rv, em: a.em };
+      }
+      /* código curto para continuar em outro celular; o anterior deixa de valer */
+      case 'resgate': { if (!a) return er('vazio'); this.all('delete from resgate where dono=?', h); this.all('insert into resgate(cod,dono,em) values(?,?,?)', p.ch, h, t); return { ok: true, cod: p.cod }; }
+      case 'trazer': {
+        if (!this.passa(this.novas, 't' + ip, 200, HORA, t)) return er('calma');
+        const r = this.one('select dono from resgate where cod=?', p.ch), b = r && this.one('select s,rv,em,n,c from cofre where dono=?', r.dono); if (!b) return er('codigo');
+        if (p.usar === true) { this.all('delete from chave where h=?', h0); if (r.dono !== h0) this.all('insert into chave(h,dono,em) values(?,?,?)', h0, r.dono, t); return { ok: true, agora: t, rv: b.rv, em: b.em }; }
+        return { ok: true, ...b, agora: t };
+      }
+    }
+    return null;
+  }
+
+  faz(p, h0, ip, t) {
+    const f = p.f, dv = this.one('select dono from chave where h=?', h0), h = dv ? dv.dono : h0;
+    if (!this.passa(this.ritmo, h0, 180, 60000, t)) return er('calma');
+    const cf = this.cofre(f, p, h, h0, ip, t); if (cf) return cf;
+    let j = this.one('select * from jog where tk=?', h);
     /* ---------------------------------------------------------- conta nova */
     if (!j) {
       if (f !== 'entrar') return er('conta');
       if (p.nome == null) return { ok: true, novo: true };
       const n = nomeOk(p.nome, 14), a = nomeOk(p.abr, 20); if (!n || !a) return er('nome');
       if (this.one('select 1 as x from jog where nomel=?', n.toLowerCase())) return er('nome_usado');
-      if (ip) { const g = this.novas.get(ip); if (g && t - g.t < DIA) { if (g.n >= 12) return er('calma'); g.n++; } else { if (this.novas.size > 5000) this.novas.clear(); this.novas.set(ip, { t, n: 1 }); } }
+      if (ip && !this.passa(this.novas, ip, 150, DIA, t)) return er('calma');
       let pub; do pub = sorteia(8); while (this.one('select 1 as x from jog where pub=?', pub));
       this.all('insert into jog(pub,tk,nome,nomel,abr,prot,visto,criado) values(?,?,?,?,?,?,?,?)', pub, h, n, n.toLowerCase(), a, t + DIA, t, t);
       return { ok: true, eu: this.eu(this.one('select * from jog where tk=?', h)), agora: t, criou: true };
     }
     if (j.ban) return er('ban');
-    { const g = this.ritmo.get(j.id); if (g && t - g.t < 60000) { if (g.n >= 180) return er('calma'); g.n++; } else { if (this.ritmo.size > 5000) this.ritmo.clear(); this.ritmo.set(j.id, { t, n: 1 }); } }
     if (t - j.visto > 120000) this.all('update jog set visto=? where id=?', t, j.id);
     const de = () => this.jog(j.id), euOk = x => ({ ok: true, eu: this.eu(de()), agora: t, ...x });
     /* luta abandonada conta como derrota */
@@ -375,8 +418,9 @@ export default {
     /* o relógio do mundo: a mesma hora para todos */
     if (p.f === 'hora') return manda({ ok: true, agora: Date.now() });
     if (typeof p.tk !== 'string' || p.tk.length < 32 || p.tk.length > 128) return manda(er('conta'));
-    const h = await sha(p.tk); delete p.tk; delete p.ch;
-    if (p.f === 'codigo') p.ch = await sha(txt(p.c).replace(/[^A-Za-z0-9]/g, '').toUpperCase());
+    const h = await sha(p.tk); delete p.tk; delete p.ch; delete p.cod;
+    if (p.f === 'resgate') { const c = sorteia(12); p.cod = c.match(/.{4}/g).join('-'); p.ch = await sha(c); }
+    else if (p.f === 'codigo' || p.f === 'trazer') p.ch = await sha(txt(p.c).replace(/[^A-Za-z0-9]/g, '').toUpperCase());
     return manda(await env.MUNDO.get(env.MUNDO.idFromName('mundo')).porta(p, h, req.headers.get('cf-connecting-ip') || ''));
   },
 };
