@@ -1,0 +1,12 @@
+{
+  // Refúgio Z: o jogo (pasta public) e o servidor do modo online (src/servidor.js) no mesmo endereço
+  "name": "refugio-z",
+  "main": "src/servidor.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  // o "mundo" guarda contas, honras, lojas, mensagens e uniões
+  "durable_objects": { "bindings": [{ "name": "MUNDO", "class_name": "Mundo" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Mundo"] }],
+  "observability": { "enabled": true }
+}
