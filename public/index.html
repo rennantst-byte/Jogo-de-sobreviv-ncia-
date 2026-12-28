@@ -882,6 +882,7 @@ body.tec #modal{top:var(--vt,0);bottom:auto;height:var(--vh,100vh);padding:6px}b
 .rs1 .spq{padding:1px 5px;border-radius:7px;background:#c23a28;color:#fff;font-size:15px}
 .cd2 .stt.sk1{background:var(--hz);color:#1a1408;font-size:15px;padding:1px 8px}
 .shh .shu{display:inline-flex;align-items:center;gap:3px;margin-left:9px;padding:2px 8px;border-radius:9px;background:#120d0999;color:#e6d6ae;font-size:15px;vertical-align:middle}
+.rsl{display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
 
 </style>
 <div id="modal" hidden><div class="sheet" id="sheet"></div></div>
@@ -1234,7 +1235,7 @@ const armor=s=>['roupa','arma'].reduce((a,k)=>a+((IT[s.eq[k]]&&IT[s.eq[k]].def)|
 const wdmg=s=>{const i=s.eq.arma&&IT[s.eq.arma];return i?(i.gun&&(i.gun.am&&inv('municao')<1||i.gun.fl&&inv('flecha')<1)?3:i.pw||i.dmg||0):0;};
 /* cada nível do depósito abre mais espaço para comida, água e energia */
 /* o depósito guarda comida, armas e roupas. Energia e água ficam nos próprios postos de trabalho, e cada nível deles abre mais espaço */
-const DEPC=[0,100,220,360],DEPA=[0,15,35,60],DEPU=[0,30,60,100],ARSA=[0,30,70,130],SOLC=[0,40,90,160],GERC=[0,50,110,200],COLC=[0,80,170,280],PURC=[0,80,170,280],depR=()=>S.rooms.filter(o=>o.type==='deposito'&&o.b>=1),lvSum=(t,T)=>{let a=0;for(const o of S.rooms)if(o.type===t&&o.b>=1)a+=T[LV(o)];return a;};
+const DEPC=[0,100,220,360],DEPA=[0,15,35,60],DEPU=[0,30,60,100],ARSA=[0,30,70,130],SOLC=[0,50,130,260],GERC=[0,50,110,200],COLC=[0,80,170,280],PURC=[0,80,170,280],depR=()=>S.rooms.filter(o=>o.type==='deposito'&&o.b>=1),lvSum=(t,T)=>{let a=0;for(const o of S.rooms)if(o.type===t&&o.b>=1)a+=T[LV(o)];return a;};
 /* armas e roupas guardadas: o que está com alguém não ocupa espaço */
 let WPK=null,UNK=null;const stkN=l=>{let a=0;for(const k of l)a+=Math.floor(inv(k));return a;},wpnL=()=>WPK||(WPK=Object.keys(IT).filter(k=>IT[k].slot==='arma'&&k!=='vara')),uniL=()=>UNK||(UNK=Object.keys(IT).filter(k=>IT[k].slot==='roupa'));
 const wpnN=()=>stkN(wpnL()),uniN=()=>stkN(uniL()),wpnCap=()=>20+lvSum('deposito',DEPA)+lvSum('armaria',ARSA),uniCap=()=>30+lvSum('deposito',DEPU);
@@ -3872,7 +3873,7 @@ function placeCam(rdt){let v=cut?cutView(rdt):null;if(!v&&movie)v=movieView(rdt)
 /* ================= níveis das salas ================= */
 /* ================= equilíbrio: quanto cada pessoa e cada sala rende ================= */
 /* pontos de fome: cru, enlatado e prato; água, luz e colheita por hora de trabalho; ataques e mordidas no ritmo do tamanho do refúgio */
-const EQL={cru:24,lata:35,prato:42,cres:1.7,col:[.85,.015],crN:.08,cant:.6,cist:1.1,chuva:14,puri:2.2,ex:.6,lvm:.15,sol:[15,3],usi:[0,14,20,26],mord:.012,mordX:.006,infe:.7,infq:.2,novo:.06,sem:.5,cura:[1,2]};
+const EQL={cru:24,lata:35,prato:42,cres:1.7,col:[.85,.015],crN:.08,cant:.6,cist:1.1,chuva:14,puri:2.2,ex:.6,lvm:.15,sol:[10,12],usi:[0,14,20,26],mord:.012,mordX:.006,infe:.7,infq:.2,novo:.06,sem:.5,cura:[1,2]};
 /* o rendimento cresce menos quando muita gente boa se junta na mesma sala: vale mais espalhar */
 const LEGK=['alface','cenoura','batata','tomate','milho','abobora','feijao'],legN=()=>LEGK.reduce((a,k)=>a+Math.floor(inv(k)),0),takeLeg=n=>{while(n>0){const k=LEGK.slice().sort((a,b)=>inv(b)-inv(a))[0];if(inv(k)<1)break;S.inv[k]--;n--;}};
 const rawN=()=>RAWK.reduce((a,k)=>a+inv(k),0),rawOk=s=>!S._ck||s.fome<20;
@@ -4791,13 +4792,15 @@ function toast(t,c,html){if(toQ)return;if(t===lastT&&performance.now()-lastTT<15
 
 /* ================= quadro da sala: uma barrinha ================= */
 let rpop=null,rpopK=null;
+/* saldo de energia do abrigo inteiro: o que todas as salas geram menos o que as acesas gastam, por hora */
+const pwBal=()=>{const c=S.rooms.reduce((a,o)=>a+(o.b>=1&&!o.nl?pwNeed(o):0),0),b=Math.round((S.pP||0)-c);return`<span class="rs1 ${b<0?'lo':''}" title="Saldo do abrigo por hora: gera ${Math.round(S.pP||0)}, gasta ${Math.round(c)}">${ico('plug',19,b<0?'#ff9a8a':'#8fdc6a')}${b>0?'+':b<0?'−':''}${Math.abs(b)}</span>`;};
 /* quadrinho de espaço: desenho e quanto cabe */
 const capCh=(k,c,a,m,t,x)=>`<span class="rs1 ${a>=m?'lo':''}" title="${t}${x?`, ${x} sem lugar`:''}">${ico(k,20,c)}${n0(a)}/${n0(m)}${x?`<b class="spq">+${x}</b>`:''}</span>`,wpnCh=()=>capCh('sword','#e2856a',wpnN(),wpnCap(),'Armas guardadas',spPil('w')),uniCh=()=>capCh('shirt','#c4a2f2',uniN(),uniCap(),'Roupas guardadas',spPil('u'));
 const capBar=(a,m,c)=>`<span class="gb"><i><u style="width:${clamp(a/Math.max(1,m)*100,0,100).toFixed(0)}%;background:${c}"></u></i>${n0(a)}/${n0(m)}</span>`;
 function roomStat(o){const w=workersOf(o),q=(k,c,v)=>`<span class="rs1">${ico(k,18,c)}${v}</span>`;let h='';
  if(o.type==='coletor'){const n=wx(),r=watHr(o);h+=`<span class="gb wt"><i><u style="width:${clamp(inv('agua')/waterCap()*100,0,100)}%;background:#58b0de"></u></i>${n0(inv('agua'))}/${n0(waterCap())}</span>`+q(WXN[n.k][1],WXN[n.k][2],r?'+'+r.toFixed(1):'0');}
  if(o.type==='purificador')h+=capBar(inv('agua'),waterCap(),'#58b0de')+q('drop','#6fbce6','+'+watHr(o).toFixed(1));
- if(o.type==='gerador')h+=bioStat(o);if(o.type==='solar')h+=q(WXN[wx().k][1],WXN[wx().k][2],'')+q('bolt','#f2c230','+'+solP(o).toFixed(0));
+ if(o.type==='gerador')h+=bioStat(o);if(o.type==='solar')h+='<span class="rsl">'+q(WXN[wx().k][1],WXN[wx().k][2],'')+q('bolt','#f2c230','+'+solP(o).toFixed(0))+pwBal()+'</span>';if(o.type==='gerador')h+=pwBal();
  if(o.type==='solar'||o.type==='gerador')h+=`<span class="gb"><i><u style="width:${clamp((S.en||0)/enCap()*100,0,100)}%;background:#f2c230"></u></i>${n0(S.en||0)}/${enCap()}</span>`;if(o.type==='solar'||o.type==='gerador')h+=`<span class="gb gbt ${S.bs===1?'chg':''}" title="Carga das baterias">${ico('bat',20,'#5fd8e8')}<i><u style="width:${(batQ()*100).toFixed(0)}%"></u></i>${btN(o)}/${btSl(o)}</span>`;
  if(o.type==='lazer')h+=q('smile','#f2c230','+'+(lazK(o)&&lazK(o)+(inv('violao')>=1?4:0)));if(o.type==='deposito')h+=`<button class="rs1 rsb" data-a="stats" data-v="f" aria-label="Ver estatísticas da comida">${ico('food',20,'#e8913f')}${n0(foodN())}/${storeCap()}</button>`+wpnCh()+uniCh();if(o.type==='escada')h+=q('up','#8fdc6a','+'+Math.round((moveK()-1)*100)+'%');
  if(o.type==='cozinha'){const n=DISH.reduce((a,k)=>a+inv(k),0);h+=q('food','#f0a860',n0(n))+gameTag()+`<span class="rs1" title="Gente comendo e lugares na mesa">${ico('people',20,'#e6d6ae')}${eatAt(o).length}/${kSeats(o).length}</span>`;const j=S.cq.find(q=>RC[q.r].at.includes('cozinha'));if(j){const rc=RC[j.r];h+=`<span class="gb">${ic(Object.keys(rc.o)[0],30)}<i><u style="width:${clamp(j.p/rc.t*100,0,100)}%"></u></i></span>`;}}
@@ -7799,7 +7802,7 @@ Object.assign(ACT,{nvNuv:async()=>{if(CP||MG||MJ||PT)return;if(!await nvPull())n
 let vsH=0;document.addEventListener('visibilitychange',()=>{if(document.hidden){vsH=Date.now();nvPush(1);}else{const f=Date.now()-vsH;if(vsH&&f>180000)vrCheck(1);else if(NV.e)nvPush();}});addEventListener('online',()=>nvPush());
 setInterval(()=>{if(!document.hidden&&!HS&&Date.now()-NV.at>110000)nvPush();},15000);
 /* ================= versão nova no ar: salva e abre a nova ================= */
-const VER='684589b8fcfe';let vrN=0;
+const VER='66834bedd0c0';let vrN=0;
 async function vrCheck(ja){if(!VER||document.hidden)return;try{const r=await fetch('/versao.txt',{cache:'no-store'});if(!r.ok)return;const v=(await r.text()).trim();if(!/^[\w.-]{4,40}$/.test(v)||v===VER)return;}catch(e){return;}vrN=1;if(HS||ja)vrGo();else ntHud();}
 async function vrGo(){if(CP||MG||MJ||PT||BT)return;try{const k='refugioZ_ver',l=+sessionStorage.getItem(k)||0;if(Date.now()-l<60000)return;sessionStorage.setItem(k,Date.now());}catch(e){return;}if(!HS)save(true);await Promise.race([nvPush(),new Promise(z=>setTimeout(z,2500))]);location.reload();}
 ACT.vrGo=()=>{try{sessionStorage.removeItem('refugioZ_ver');}catch(e){}vrGo();};setInterval(()=>vrCheck(),600000);
@@ -8480,8 +8483,8 @@ Object.assign(ACT,{eco:()=>{if(CP)return;openModal('eco');},
  ecoV:()=>{if(!ecoWho()){ecoNo();return;}let n=0;for(const o of ecoL())if(!o.off&&!ecoIn(o)&&!ECOK.includes(o.type)){ecoSet(o,3);n++;}snd(n?'tunk':'ui3',{v:.5});renderModal();renderTop();},
  ecoL:()=>{if(!ecoWho()){ecoNo();return;}for(const o of ecoL())if(o.off){ecoSet(o,0);o.eh=S.time+360;}snd('chave',{v:.5});renderModal();renderTop();},
  ecoAdd:()=>{const o=S.rooms.find(ecoRm);closeModal();if(!o)return;goRoom(o,20);select({room:o.id});rpopK=o.id;rpop='cand';renderSide();}});
-Object.assign(UPS,{deposito:n=>['box','#c9a573',`+${DEPC[n]-DEPC[n-1]} de comida, +${DEPA[n]-DEPA[n-1]} armas e +${DEPU[n]-DEPU[n-1]} roupas`],coletor:n=>['drop','#6fbce6',`Mais água e +${COLC[n]-COLC[n-1]} de espaço para ela`],purificador:n=>['drop','#7fe0d8',`+40% de água e +${PURC[n]-PURC[n-1]} de espaço para ela`],solar:n=>['bolt','#f2c230',`+3 de energia, +${SOLC[n]-SOLC[n-1]} guardada e lugar para +2 baterias`],gerador:n=>['bolt','#f2c230',`+6 de energia, +${GERC[n]-GERC[n-1]} guardada e lugar para +2 baterias`]});
-Object.assign(UPT,{deposito:'Mais espaço para comida, armas e roupas, e +1 vaga',coletor:'Mais água, mais espaço para guardar e +1 vaga',purificador:'+40% de água, mais espaço para guardar e +1 vaga',solar:'+3 de energia de dia, mais espaço para guardar e +1 vaga',gerador:'+6 de energia, mais espaço para guardar e +1 vaga'});
+Object.assign(UPS,{deposito:n=>['box','#c9a573',`+${DEPC[n]-DEPC[n-1]} de comida, +${DEPA[n]-DEPA[n-1]} armas e +${DEPU[n]-DEPU[n-1]} roupas`],coletor:n=>['drop','#6fbce6',`Mais água e +${COLC[n]-COLC[n-1]} de espaço para ela`],purificador:n=>['drop','#7fe0d8',`+40% de água e +${PURC[n]-PURC[n-1]} de espaço para ela`],solar:n=>['bolt','#f2c230',`+${EQL.sol[1]} de energia com sol, +${SOLC[n]-SOLC[n-1]} guardada e lugar para +2 baterias`],gerador:n=>['bolt','#f2c230',`+6 de energia, +${GERC[n]-GERC[n-1]} guardada e lugar para +2 baterias`]});
+Object.assign(UPT,{deposito:'Mais espaço para comida, armas e roupas, e +1 vaga',coletor:'Mais água, mais espaço para guardar e +1 vaga',purificador:'+40% de água, mais espaço para guardar e +1 vaga',solar:'Bem mais energia com sol, mais espaço para guardar e +1 vaga',gerador:'+6 de energia, mais espaço para guardar e +1 vaga'});
 /* primeira abertura depois da mudança: nada do que estava guardado se perde */
 /* a habilidade nova entra em quem já existia, também em quem ainda está para chegar */
 function fixSk(){const seen=new Set(),w=(o,d)=>{if(!o||typeof o!=='object'||d>8||seen.has(o))return;seen.add(o);if(o.sk&&typeof o.sk==='object'&&o.sk.sobrevivencia){for(const k of SKK)if(!o.sk[k])o.sk[k]={lv:0,xp:0};return;}for(const k in o)if(k[0]!=='_')w(o[k],d+1);};w(S,0);}
