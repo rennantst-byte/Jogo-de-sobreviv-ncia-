@@ -36,7 +36,7 @@ const TABELAS = [
   `create table if not exists un_ped(un integer not null, jog integer not null, em integer not null, primary key(un,jog))`,
   `create table if not exists un_mur(id integer primary key autoincrement, un integer not null, jog integer not null, t text not null, d text not null default '{}', em integer not null)`,
   `create index if not exists un_mur_un on un_mur(un,id desc)`,
-  `create table if not exists vit(id integer primary key autoincrement, t text not null, k text not null, p integer not null, novo integer not null default 0, ativo integer not null default 1, ate integer, criado integer not null)`,
+  `create table if not exists vit(id integer primary key autoincrement, t text not null, k text not null, p integer not null, novo integer not null default 0, ativo integer not null default 1, ate integer, criado integer not null, fic integer not null default 0)`,
   `create table if not exists pac(id integer primary key autoincrement, n integer not null, preco text not null, link text, ativo integer not null default 1)`,
   `create table if not exists cod(cod text primary key, n integer not null, usos integer not null default 1, usados integer not null default 0, por integer, criado integer not null)`,
   `create table if not exists cod_uso(cod text not null, jog integer not null, em integer not null, primary key(cod,jog))`,
@@ -137,6 +137,11 @@ export class Mundo extends DurableObject {
       /* os recados antigos da união entram na conversa */
       if (!this.one("select 1 as x from cfg where k='papo'")) ctx.storage.transactionSync(() => { this.all("insert into papo(un,jog,t,tx,em) select un,jog,case t when 'frase' then 'f' else 'e' end,coalesce(json_extract(d,'$.n'),''),em from un_mur where t in('frase','entrou') order by id"); this.all("insert into cfg(k,v) values('papo','1')"); });
     });
+    ctx.blockConcurrencyWhile(async () => ctx.storage.transactionSync(() => {
+      /* itens da loja que se compram com fichas do jogo em vez de relíquias */
+      if (!this.all('pragma table_info(vit)').some(c => c.name === 'fic')) this.all('alter table vit add column fic integer not null default 0');
+      if (!this.one("select 1 as x from cfg where k='elite'")) { if (!this.one("select 1 as x from vit where t='pers' and k='elite'")) this.all("insert into vit(t,k,p,novo,fic,criado) values('pers','elite',250,1,1,?)", Date.now()); this.all("insert into cfg(k,v) values('elite','1')"); }
+    }));
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
   all(q, ...a) { return this.sql.exec(q, ...a).toArray(); }
@@ -449,13 +454,13 @@ export class Mundo extends DurableObject {
 
       /* ------------------------------------------------ vitrine das relíquias */
       case 'vitrine': return euOk({
-        l: this.all('select * from vit where (ativo=1 and (ate is null or ate>?)) or ?=1 order by novo desc,id desc', t, j.adm).map(v => ({ i: v.id, t: v.t, k: v.k, p: v.p, novo: !!v.novo, ate: v.ate || 0, ativo: !!v.ativo })),
+        l: this.all('select * from vit where (ativo=1 and (ate is null or ate>?)) or ?=1 order by novo desc,id desc', t, j.adm).map(v => ({ i: v.id, t: v.t, k: v.k, p: v.p, f: !!v.fic, novo: !!v.novo, ate: v.ate || 0, ativo: !!v.ativo })),
         pac: this.all('select id as i,n,preco,link from pac where ativo=1 order by n'),
       });
       case 'vit_comprar': {
         const v = this.one('select * from vit where id=? and ativo=1 and (ate is null or ate>?)', int(p.i), t); if (!v) return er('acabou');
-        const s = v.t + ':' + v.k, own = ler(j.own, []); if (own.includes(s)) return er('tem'); if (j.rel < v.p) return er('saldo');
-        this.reliquias(j.id, -v.p, 'vitrine', s); own.push(s); this.all('update jog set own=? where id=?', JSON.stringify(own), j.id); return euOk({ item: s });
+        const s = v.t + ':' + v.k, own = ler(j.own, []); if (own.includes(s)) return er('tem'); if (!v.fic) { if (j.rel < v.p) return er('saldo'); this.reliquias(j.id, -v.p, 'vitrine', s); }
+        own.push(s); this.all('update jog set own=? where id=?', JSON.stringify(own), j.id); return euOk({ item: s, ...(v.fic ? { paga: { ficha: v.p } } : {}) });
       }
       case 'codigo': {
         const s = txt(p.c).replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 40);
@@ -540,8 +545,8 @@ export class Mundo extends DurableObject {
     switch (f) {
       case 'adm_item': {
         const n = int(p.p), k = txt(p.k); if (!['arma', 'pers', 'tema'].includes(p.t) || !/^[a-z0-9_@]{1,60}$/.test(k) || n < 1 || n > 999999) return er('dados');
-        const d = int(p.dias, 0), ate = d > 0 ? t + d * DIA : null, novo = p.novo === true ? 1 : 0;
-        if (p.i == null) this.all('insert into vit(t,k,p,novo,ate,criado) values(?,?,?,?,?,?)', p.t, k, n, novo, ate, t); else this.all('update vit set t=?,k=?,p=?,novo=?,ate=? where id=?', p.t, k, n, novo, ate, int(p.i));
+        const d = int(p.dias, 0), ate = d > 0 ? t + d * DIA : null, novo = p.novo === true ? 1 : 0, fic = p.fic === true ? 1 : 0;
+        if (p.i == null) this.all('insert into vit(t,k,p,novo,ate,criado,fic) values(?,?,?,?,?,?,?)', p.t, k, n, novo, ate, t, fic); else this.all('update vit set t=?,k=?,p=?,novo=?,ate=?,fic=? where id=?', p.t, k, n, novo, ate, fic, int(p.i));
         break;
       }
       case 'adm_liga': this.all('update vit set ativo=? where id=?', p.v === false ? 0 : 1, int(p.i)); break;
