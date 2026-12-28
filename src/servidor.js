@@ -141,6 +141,15 @@ export class Mundo extends DurableObject {
       /* itens da loja que se compram com fichas do jogo em vez de relíquias */
       if (!this.all('pragma table_info(vit)').some(c => c.name === 'fic')) this.all('alter table vit add column fic integer not null default 0');
       if (!this.one("select 1 as x from cfg where k='elite'")) { if (!this.one("select 1 as x from vit where t='pers' and k='elite'")) this.all("insert into vit(t,k,p,novo,fic,criado) values('pers','elite',250,1,1,?)", Date.now()); this.all("insert into cfg(k,v) values('elite','1')"); }
+      /* o soldado de elite deixou de ser visual e virou roupa do inventário: quem comprou o visual recebe as duas peças em Mensagens */
+      if (!this.one("select 1 as x from cfg where k='elite2'")) {
+        this.all("update vit set t='roupa',p=case p when 250 then 150 else p end where t='pers' and k='elite'");
+        for (const j of this.all("select id,own from jog where own like '%pers:elite%'")) {
+          this.all('update jog set own=? where id=?', JSON.stringify(ler(j.own, []).filter(k => k !== 'pers:elite')), j.id);
+          this.all("insert into msg(jog,t,d,a,em) values(?,'roupa','{}',?,?)", j.id, JSON.stringify({ k_elite_m: 1, k_elite_f: 1 }), Date.now());
+        }
+        this.all("insert into cfg(k,v) values('elite2','1')");
+      }
     }));
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
@@ -459,7 +468,9 @@ export class Mundo extends DurableObject {
       });
       case 'vit_comprar': {
         const v = this.one('select * from vit where id=? and ativo=1 and (ate is null or ate>?)', int(p.i), t); if (!v) return er('acabou');
-        const s = v.t + ':' + v.k, own = ler(j.own, []); if (own.includes(s)) return er('tem'); if (!v.fic) { if (j.rel < v.p) return er('saldo'); this.reliquias(j.id, -v.p, 'vitrine', s); }
+        /* roupa é item: compra a masculina ou a feminina, quantas quiser, e ela vai para o inventário */
+        const roupa = v.t === 'roupa', s = v.t + ':' + v.k, own = ler(j.own, []); if (roupa ? p.g !== 'm' && p.g !== 'f' : own.includes(s)) return er(roupa ? 'acabou' : 'tem'); if (!v.fic) { if (j.rel < v.p) return er('saldo'); this.reliquias(j.id, -v.p, 'vitrine', s); }
+        if (roupa) return euOk({ item: s, recebe: { ['k_' + v.k + '_' + p.g]: 1 }, ...(v.fic ? { paga: { ficha: v.p } } : {}) });
         own.push(s); this.all('update jog set own=? where id=?', JSON.stringify(own), j.id); return euOk({ item: s, ...(v.fic ? { paga: { ficha: v.p } } : {}) });
       }
       case 'codigo': {
@@ -544,7 +555,7 @@ export class Mundo extends DurableObject {
   admin(f, p, j, t) {
     switch (f) {
       case 'adm_item': {
-        const n = int(p.p), k = txt(p.k); if (!['arma', 'pers', 'tema'].includes(p.t) || !/^[a-z0-9_@]{1,60}$/.test(k) || n < 1 || n > 999999) return er('dados');
+        const n = int(p.p), k = txt(p.k); if (!['arma', 'pers', 'roupa', 'tema'].includes(p.t) || !/^[a-z0-9_@]{1,60}$/.test(k) || n < 1 || n > 999999) return er('dados');
         const d = int(p.dias, 0), ate = d > 0 ? t + d * DIA : null, novo = p.novo === true ? 1 : 0, fic = p.fic === true ? 1 : 0;
         if (p.i == null) this.all('insert into vit(t,k,p,novo,ate,criado,fic) values(?,?,?,?,?,?,?)', p.t, k, n, novo, ate, t, fic); else this.all('update vit set t=?,k=?,p=?,novo=?,ate=?,fic=? where id=?', p.t, k, n, novo, ate, fic, int(p.i));
         break;
