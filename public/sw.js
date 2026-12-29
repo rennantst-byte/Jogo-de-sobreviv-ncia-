@@ -1,7 +1,7 @@
 /* avisos na barra do celular quando o jogo está fechado; não guarda nada da página */
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
-const TELA = ['un', 'msg', 'ped'];
+const TELA = ['un', 'msg', 'ped', 'exp'];
 self.addEventListener('push', e => {
   let d = {}; try { d = e.data.json() || {}; } catch (x) { /* aviso sem texto */ }
   e.waitUntil(self.registration.showNotification(String(d.t || 'Refúgio Z').slice(0, 60), {

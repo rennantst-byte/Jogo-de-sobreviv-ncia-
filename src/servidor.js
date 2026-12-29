@@ -53,6 +53,11 @@ const TABELAS = [
   `create index if not exists troca_para on troca(para,st)`,
   `create table if not exists push(ep text primary key, jog integer not null, p text not null, a text not null, em integer not null, toque integer not null default 0)`,
   `create index if not exists push_jog on push(jog)`,
+  /* avisos marcados para uma hora certa: quem saiu do jogo com gente explorando fica sabendo quando alguém estiver em perigo */
+  `create table if not exists agenda(id integer primary key autoincrement, dono text not null, quando integer not null, b text not null, ep text not null, p text not null, a text not null, site text not null)`,
+  `create index if not exists agenda_quando on agenda(quando)`,
+  `create index if not exists agenda_dono on agenda(dono)`,
+  `create index if not exists agenda_ep on agenda(ep)`,
   `create table if not exists cfg(k text primary key, v text not null)`,
   `create table if not exists lanc(id integer primary key autoincrement, jog integer not null, n integer not null, mot text not null, ref text, em integer not null)`,
 ];
@@ -102,6 +107,7 @@ const junta = (...l) => { const o = new Uint8Array(l.reduce((a, x) => a + x.leng
 const bytes = t => new TextEncoder().encode(t);
 /* só os serviços de aviso dos navegadores conhecidos */
 const CARTEIRO = /^https:\/\/(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[a-z0-9-]+\.push\.apple\.com|[a-z0-9.-]+\.notify\.windows\.com)\//;
+const cartaOk = (e, p, a) => e.length <= 700 && CARTEIRO.test(e) && /^[\w-]{86,88}$/.test(txt(p)) && /^[\w-]{20,24}$/.test(txt(a));
 const hkdf = async (sal, ikm, info, n) => new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: sal, info }, await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']), n * 8));
 /* fecha o aviso para que só o celular da pessoa consiga ler */
 export async function fecha8291(texto, p256dh, auth) {
@@ -162,9 +168,10 @@ export class Mundo extends DurableObject {
   async porta(p, h, ip, site) {
     if (p.f === 'push_chave') await this.chaves();
     this.fila = []; let r;
-    try { r = this.ctx.storage.transactionSync(() => this.faz(p, h, ip, Date.now())); }
+    try { r = this.ctx.storage.transactionSync(() => this.faz(p, h, ip, Date.now(), site)); }
     catch (e) { this.fila = []; if (e instanceof Pare) return er(e.e); console.error(p && p.f, e && (e.stack || e)); return er('dados'); }
     const q = this.fila; this.fila = []; for (const x of q) this.espalha(x, site);
+    if (p.f === 'agenda' && r.ok) await this.marca();
     return r;
   }
 
@@ -204,15 +211,37 @@ export class Mundo extends DurableObject {
     /* os dois celulares mais novos da pessoa; conversa animada não enche a barra: um aviso a cada 45 segundos */
     const t = Date.now(), l = this.all('select * from push where jog=? order by em desc limit 2', j).filter(s => b[2] !== 'papo' || t - s.toque > 45000); if (!l.length) return;
     if (b[2] === 'papo') for (const s of l) this.all('update push set toque=? where ep=?', t, s.ep);
-    const k = await this.chaves(), corpo = JSON.stringify({ t: b[0], b: b[1], g: b[2], u: b[3] });
-    for (const s of l) {
-      const aud = new URL(s.ep).origin; let q = this.selo.get(aud);
-      if (!q || q[1] < t) { const c = b64(bytes('{"typ":"JWT","alg":"ES256"}')) + '.' + b64(bytes(JSON.stringify({ aud, exp: Math.floor(t / 1000) + 12 * 3600, sub: site }))); q = [c + '.' + b64(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, k.key, bytes(c))), t + 9 * 36e5]; this.selo.set(aud, q); }
-      const r = await this.carteiro(s.ep, { method: 'POST', headers: { ttl: '86400', urgency: b[2] === 'papo' ? 'normal' : 'high', topic: b[2], 'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream', authorization: `vapid t=${q[0]}, k=${k.pub}` }, body: await fecha8291(corpo, s.p, s.a) });
-      if (r.status === 404 || r.status === 410) this.all('delete from push where ep=?', s.ep); else if (r.status >= 400) console.error('aviso recusado', r.status);
-    }
+    for (const s of l) { const r = await this.posta(s, b, site); if (r === 404 || r === 410) this.all('delete from push where ep=?', s.ep); }
+  }
+  /* fecha, assina e entrega um aviso num celular; devolve a resposta do carteiro */
+  async posta(s, b, site) {
+    const t = Date.now(), k = await this.chaves(), corpo = JSON.stringify({ t: b[0], b: b[1], g: b[2], u: b[3] });
+    const aud = new URL(s.ep).origin; let q = this.selo.get(aud);
+    if (!q || q[1] < t) { const c = b64(bytes('{"typ":"JWT","alg":"ES256"}')) + '.' + b64(bytes(JSON.stringify({ aud, exp: Math.floor(t / 1000) + 12 * 3600, sub: site }))); q = [c + '.' + b64(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, k.key, bytes(c))), t + 9 * 36e5]; this.selo.set(aud, q); }
+    const r = await this.carteiro(s.ep, { method: 'POST', headers: { ttl: b[2] === 'exp' ? '3600' : '86400', urgency: b[2] === 'papo' ? 'normal' : 'high', topic: b[2], 'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream', authorization: `vapid t=${q[0]}, k=${k.pub}` }, body: await fecha8291(corpo, s.p, s.a) });
+    if (r.status >= 400 && r.status !== 404 && r.status !== 410) console.error('aviso recusado', r.status); return r.status;
   }
   carteiro(u, o) { return fetch(u, o); }
+  /* cada saída do jogo troca a lista inteira daquele celular; voltar para o jogo manda a lista vazia */
+  agenda(p, h, t, site) {
+    this.all('delete from agenda where dono=?', h); const l = Array.isArray(p.it) ? p.it.slice(0, 6) : []; if (!l.length) return { ok: true, n: 0 };
+    const e = txt(p.ep); if (!cartaOk(e, p.p, p.a)) return er('dados'); let n = 0;
+    /* um celular tem uma lista só, mesmo trocando de conta; e a agenda toda tem um tamanho máximo */
+    this.all('delete from agenda where ep=?', e); if (this.one('select count(*) as n from agenda').n > 20000) return er('calma');
+    for (const x of l) {
+      if (!obj(x) || !Array.isArray(x.b)) continue; const q = int(x.t, 0), a = limpa(x.b[0]).slice(0, 80), b = limpa(x.b[1]).slice(0, 160); if (!a || !b || q < t - 60000 || q > t + 26 * HORA) continue;
+      this.all('insert into agenda(dono,quando,b,ep,p,a,site) values(?,?,?,?,?,?,?)', h, q, JSON.stringify([a, b, 'exp', 'exp']), e, p.p, p.a, txt(site)); n++;
+    }
+    return { ok: true, n };
+  }
+  /* o despertador toca na hora do próximo aviso marcado */
+  async marca() { const q = this.one('select min(quando) as q from agenda').q; if (!q) { await this.ctx.storage.deleteAlarm(); return; } const a = Math.max(Date.now() + 500, q), c = await this.ctx.storage.getAlarm(); if (c !== a) await this.ctx.storage.setAlarm(a); }
+  async alarm() {
+    const t = Date.now(), l = this.all('select * from agenda where quando<=? order by quando limit 40', t + 3000); if (l.length) this.all(`delete from agenda where id in(${l.map(x => x.id).join(',')})`);
+    /* aviso com mais de uma hora de atraso já não serve */
+    for (const x of l) if (t - x.quando < HORA) try { await this.posta(x, ler(x.b, []), x.site); } catch (e) { console.error('agenda', e && (e.stack || e)); }
+    await this.marca();
+  }
 
   /* o que os outros podem ver de um jogador */
   cartao(j) {
@@ -302,10 +331,13 @@ export class Mundo extends DurableObject {
     return null;
   }
 
-  faz(p, h0, ip, t) {
+  faz(p, h0, ip, t, site) {
     const f = p.f, dv = this.one('select dono from chave where h=?', h0), h = dv ? dv.dono : h0;
     if (!this.passa(this.ritmo, h0, 180, 60000, t)) return er('calma');
     const cf = this.cofre(f, p, h, h0, ip, t); if (cf) return cf;
+    /* avisos da exploração: valem também para quem ainda não tem conta no online */
+    if (f === 'push_chave') return { ok: true, k: this.vk.pub };
+    if (f === 'agenda') return this.agenda(p, h0, t, site);
     let j = this.one('select * from jog where tk=?', h);
     /* ---------------------------------------------------------- conta nova */
     if (!j) {
@@ -429,9 +461,8 @@ export class Mundo extends DurableObject {
       }
 
       /* ------------------------------------------------ avisos na barra do celular */
-      case 'push_chave': return { ok: true, k: this.vk.pub };
       case 'push_liga': {
-        const e = txt(p.ep); if (e.length > 700 || !CARTEIRO.test(e) || !/^[\w-]{86,88}$/.test(txt(p.p)) || !/^[\w-]{20,24}$/.test(txt(p.a))) return er('dados');
+        const e = txt(p.ep); if (!cartaOk(e, p.p, p.a)) return er('dados');
         this.all('insert into push(ep,jog,p,a,em) values(?,?,?,?,?) on conflict(ep) do update set jog=excluded.jog,p=excluded.p,a=excluded.a,em=excluded.em', e, j.id, p.p, p.a, t);
         this.all('delete from push where ep in(select ep from push where jog=? order by em desc limit -1 offset 5)', j.id); return { ok: true };
       }
