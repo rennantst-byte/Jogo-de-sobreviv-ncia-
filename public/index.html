@@ -3983,19 +3983,14 @@ function boom(o,col){flashL(CX(o.c),-o.r*H,6,col,1.2,.9);for(let i=0;i<16;i++)pu
 function roomLabel(o){if(!o._lb)return;if(o.b<1)drawIconSign(o._lb,'hammer',Math.floor(o.b*100)+'%','#f2c230',0);else if(o.up)drawIconSign(o._lb,'up',Math.floor(o.up*100)+'%','#f2c230',0);else if(o.off)drawIconSign(o._lb,'plug','','#8f97a4',0);else if(o.nl)drawIconSign(o._lb,'bolt','','#d8705c',0);else if(o._nc)drawIconSign(o._lb,o._nc===2?'skull':'people','','#e8925c',0);else drawIconSign(o._lb,RI[o.type][0],'',LV(o)>=3?'#f0c95a':LV(o)===2?'#cfdadb':'#e6d6ae',NOUP.includes(o.type)?0:LV(o),o._ua);}
 
 /* ================= mover salas ================= */
-const fixedRoom=o=>o.type==='entrada'||o.type==='garagem'||!!o.up&&LV(o)===3&&!!AX4[o.type]||o.type==='escada'||OUTR(o)||isAx(o)||!!o.ax&&o.type!=='lazer';
+const fixedRoom=o=>o.type==='entrada'||o.type==='garagem'||!!o.up&&LV(o)===3&&!!AX4[o.type]||o.type==='escada'||OUTR(o)||isAx(o);
 const fits=(type,c,r)=>c>=0&&!SH(c)&&c<COLS&&r>=-UPR&&r<ROWS&&!(RT[type].surf&&r>0)&&!(RT[type].under&&r<=0);
 function connected(){const e=entrada(),seen=new Set([e.id]),q=[e],g=garO();while(q.length)for(const n of nbrs(q.shift()))if(n!==g&&!seen.has(n.id)){seen.add(n.id);q.push(n);}return seen.size===S.rooms.length-(g?1:0);}
-function canMove(o,c,r){return noAx(o,()=>canMove0(o,c,r));}
-function canMove0(o,c,r){if(fixedRoom(o)||!fits(o.type,c,r)||(o.c===c&&o.r===r))return false;const q=roomAt(c,r);if(axRes(c,r,o)||q&&(fixedRoom(q)||q.ax||!fits(q.type,o.c,o.r)))return false;const c0=o.c,r0=o.r;o.c=c;o.r=r;if(q){q.c=c0;q.r=r0;}const ok=connected()&&supOk();o.c=c0;o.r=r0;if(q){q.c=c;q.r=r;}return ok;}
+
 function moveSlots(o){clearSlots();slotG=new THREE.Group();let n=0;for(let r=-UPR;r<ROWS;r++)for(let c=0;c<COLS;c++)if(canMove(o,c,r)){n++;const col=roomAt(c,r)?'#5fc4ee':'#f2c230',me=new THREE.Mesh(BG(CW(c)-.3,H-.3,.1),new THREE.MeshBasicMaterial({color:col,transparent:true,opacity:.26,depthWrite:false}));me.position.set(CX(c),-r*H,ZF+.09);me.userData={kind:'cell',c,r};slotG.add(me);
   const e=new THREE.LineSegments(new THREE.EdgesGeometry(BG(CW(c)-.3,H-.3,.1)),new THREE.LineBasicMaterial({color:col}));e.position.copy(me.position);e.raycast=noRay;slotG.add(e);}scene.add(slotG);return n;}
-function moveRoom(o,c,r){if(S.atk){toast('Não dá para mover salas durante um ataque.','bad');return false;}if(!canMove(o,c,r)){toast('Aqui não dá: a sala não cabe ou outra ficaria isolada.','bad');return false;}
- dropAx(o);const q=roomAt(c,r),L=[[o,CX(c)-CX(o.c),-(r-o.r)*H]];if(q)L.push([q,CX(o.c)-CX(c),-(o.r-r)*H]);const c0=o.c,r0=o.r;o.c=c;o.r=r;if(q){q.c=c0;q.r=r0;}
- for(const[x,dx,dy]of L){for(const s of S.sv)if(s.at===x.id&&s.st!=='exp'){s.x+=dx;s.y=floorY(x.r);}roomMesh(x);boom(x,'#c9a878');}
- rebuildDirt();updateLight();for(const s of S.sv){if(s.st==='leaving'){if(s.at!=null)goTo(s,entrada(),'out');}else if(s.at!=null){s._path=null;const h=roomById(s.at);if(h){s.x=clamp(s.x,CX(h.c)-CW(h.c)*.4,CX(h.c)+CW(h.c)*.4);s.y=floorY(h.r);}reroute(s);}else if(s.st==='coming')reroute(s);}
- autoAx();toast(q?`${RT[o.type].n} e ${RT[q.type].n} trocaram de lugar.`:`${RT[o.type].n} mudou de lugar.`,'good');return true;}
-function startMove(id){const o=roomById(id);if(!o||fixedRoom(o))return;if(S.atk){toast('Não dá para mover salas durante um ataque.','bad');return;}select(null);if(!moveSlots(o)){clearSlots();toast('Não há lugar para levar essa sala agora.','bad');return;}startMode({move:id},`Arraste a sala ou toque no destino. Azul troca de lugar: ${RT[o.type].n}`);}
+
+function startMove(id){const o=roomById(id);if(!o||fixedRoom(o))return;if(S.atk){toast('Não dá para mover salas durante um ataque.','bad');return;}select(null);if(!moveSlots(o)){clearSlots();toast('Não há lugar para levar essa sala agora. Construa mais um espaço ao lado de uma escada.','bad',ico('move',28,'#f2c230')+ico('x',20,'#f0705e')+'<b>Sem lugar livre</b>');return;}startMode({move:id},`Arraste a sala ou toque no destino. Azul troca de lugar: ${RT[o.type].n}`);}
 
 /* ================= arrastar ================= */
 let carry=null,press=null;const plane=new THREE.Plane(new THREE.Vector3(0,0,1),-1.7),hitP=new THREE.Vector3();let hlBox=null;
@@ -4005,15 +4000,14 @@ function mark(c,r,col){if(!hlBox){hlBox=new THREE.Group();for(const[w,h,x,y]of[[
 const cellAt=p=>{const r=Math.round(-p.y/H);return[CA0(p.x,r),r];};
 function liftSv(s){if(CP){if(BT&&BT.prep&&s&&s._b&&s._b.me)dpLift(s);return;}if(!s||s.st!=='base'||carry)return;if(s._mc){toast(`${s.name} está levando a maca.`,'hz',ico('maca',28,'#ff9a5a'));return;}if(s.jail||s.crit||s.cai||s.td||!able(s)&&!S.party){toast(whyNot(s),'bad');return;}carry={sv:s};makeGhost(s);showRates(s);cv.style.cursor='grabbing';}
 function liftRoom(o){if(!o||fixedRoom(o)||S.atk)return;if(!(mode&&mode.move===o.id))startMove(o.id);if(!(mode&&mode.move===o.id))return;carry={room:o};pit(o);shake=.25;try{navigator.vibrate&&navigator.vibrate(20);}catch(e){}cv.style.cursor='grabbing';}
-function carryMove(cx,cy){carry.cx=cx;carry.cy=cy;const p=ptW(cx,cy);if(!p)return;const[c,r]=cellAt(p),o=carry.sv?mainOf(roomAt(c,r)):roomAt(c,r);carry.c=c;carry.r=r;carry.oid=o?o.id:0;
+function carryMove(cx,cy){carry.cx=cx;carry.cy=cy;const p=ptW(cx,cy);if(!p)return;const[c,r]=carry.room?[CAT(p.x),Math.round(-p.y/H)]:cellAt(p),o=carry.sv?mainOf(roomAt(c,r)):roomAt(c,r);carry.c=c;carry.r=r;carry.oid=o?o.id:0;
  if(carry.sv){const s=carry.sv;if(!S.sv.includes(s)||s.st!=='base'){putBack();return;}ghost.s.x=p.x;ghost.s.y=p.y-1.75;
   if(o&&isVert(o)){mark(c,r,'#e0483a');ghost.col='#e0483a';tip(ico('ladder',30,'#e0b030')+ico('x',24,'#f0705e'),cx,cy,1);}
   else if(o&&o.b>=1){const t=RT[o.type],cap=o.type==='conselho'?99:capOf(o),full=roomFull(o,s),rt=rateOf(s,o),no=o.type!=='conselho'&&s.room!==o.id&&noRoom(o,s);{const q=no?'#e0483a':{good:'#6fd04c',mid:'#f2c230',bad:'#e0563f'}[rt];mark(c,r,q);ghost.col=q;}tip(`${no?ico('people',30,'#e6d6ae')+ico('x',24,'#f0705e'):thumb(rt,34)}${t.sk?ico(SKI[t.sk],26,SKC[t.sk])+`<b>${L(s,t.sk)}</b>${WKR.includes(o.type)&&o.b>=1?`<small>${Math.round(wkE(s,t.sk)*100)}%</small>`:''}`:ico(RI[o.type][0],26,RI[o.type][1])}${need1(s,o)}`,cx,cy,no);}
   else if(o){const q=isCarp(s);mark(c,r,q?'#6fd04c':'#e0483a');ghost.col=q?'#6fd04c':'#e0483a';tip(ico('hammer',28,'#d59a5a')+(q?thumb('good',30):ico('x',24,'#f0705e')),cx,cy,!q);}else if(carry.bd=bdNear(p.x,p.y)){mark();ghost.col='#b7e05a';tip(ico('skull',30,'#b7d85a')+ico('fire',26,'#9fe83a')+ico('ok',22,'#8fdc6a'),cx,cy);}else{mark();ghost.col='#f2c230';tip((p.x<-W/2-.3||p.x>GX(gateR())+.3)&&p.y>-H/2-.4?ico('map',34,'#e6d6ae'):'',cx,cy);}}
- else{const q=carry.room;q._g.position.set(p.x,p.y,1.2);const ok=canMove(q,c,r);if(c===q.c&&r===q.r){mark();tip();}else{mark(c,r,ok?(o?'#5fc4ee':'#7fe08a'):'#e0483a');tip(ok?ico(o?'swap':'ok',30,o?'#5fc4ee':'#8fdc6a'):ico('x',30,'#f0705e'),cx,cy,!ok);}}}
-let pitM=null;function pit(o){if(!pitM){pitM=new THREE.Mesh(BG(W,H,.1),new THREE.MeshBasicMaterial({color:'#17141c'}));pitM.raycast=noRay;scene.add(pitM);}pitM.visible=!!o&&o.r>0;if(o)pitM.scale.x=CW(o.c)/W;if(o)pitM.position.set(CX(o.c),-o.r*H,ZB);}
-function putBack(){pit();if(!mode)clearRates();if(!carry)return;const k=carry;carry=null;tip();mark();if(k.sv){killGhost();showRoute();}else k.room._g.position.set(CX(k.room.c),-k.room.r*H,0);}
-function carryDrop(){pit();clearRates();const k=carry;if(!k)return;if(k.room){const o=k.room,mv=k.c!=null&&!(k.c===o.c&&k.r===o.r);if(mv&&canMove(o,k.c,k.r)&&!S.atk){carry=null;tip();mark();endMode();moveRoom(o,k.c,k.r);}else{putBack();if(mv)toast('Aqui não dá: a sala não cabe ou outra ficaria isolada.','bad');}return;}
+ else{const q=carry.room;mvPos(q,p.x,p.y,1.2);const ok=canMove(q,c,r);if(c===q.c&&r===q.r){mark();tip();}else{markR(q,c,r,ok?(o?'#5fc4ee':'#7fe08a'):'#e0483a');tip(ok?ico(o?'swap':'ok',30,o?'#5fc4ee':'#8fdc6a'):ico('x',30,'#f0705e'),cx,cy,!ok);}}}
+
+function carryDrop(){pit();clearRates();const k=carry;if(!k)return;if(k.room){const o=k.room,mv=k.c!=null&&!(k.c===o.c&&k.r===o.r);if(mv&&canMove(o,k.c,k.r)&&!S.atk){carry=null;tip();mark();endMode();moveRoom(o,k.c,k.r);}else{const c=k.c,r=k.r;putBack();if(mv)mvNao(o,c,r);}return;}
  const s=k.sv,o=k.c!=null?mainOf(roomAt(k.c,k.r)):null,gx=ghost?ghost.s.x:0,gy=ghost?ghost.s.y:0,bd=!o&&k.bd;carry=null;tip();mark();killGhost();if(!S.sv.includes(s)||s.st!=='base'){showRoute();return;}if(bd&&bods().includes(bd)){showRoute();bodyTap(bd,s);return;}
  if(o&&obOn(o)&&isCarp(s)){showRoute();ACT.obTop(o.id);obFree(s,1);obGo(s,o);return;}if(o&&isVert(o)&&o.b>=1){showRoute();escNo(s);return;}if(!o||o.b<1){showRoute();if((gx<-W/2-.3||gx>GX(gateR())+.3)&&gy>-H-1&&!o)ACT.expWith(s.id);else if(o)toast('A sala ainda está em obra. Só o carpinteiro trabalha aqui.','bad',ico('hammer',28,'#d59a5a')+ico('x',22,'#f0705e'));return;}
  if(o.type==='conselho'){showRoute();if(!able(s))return;coPk=coEd=null;coSel=s.id;openModal('council');return;}
@@ -4420,7 +4414,7 @@ addEventListener('resize',resize);
 const ptr=new Map();let drag=null,pinch=0;
 const dropPress=()=>{if(press&&press.h)clearTimeout(press.h);press=null;};
 cv.addEventListener('pointerdown',e=>{if(cut){endCut(true);return;}if(movie){toggleMovie(false);return;}try{cv.setPointerCapture(e.pointerId);}catch(x){}ptr.set(e.pointerId,{x:e.clientX,y:e.clientY});
- if(ptr.size===1){drag={x:e.clientX,y:e.clientY,moved:0};if(mode&&mode.move){const p=ptW(e.clientX,e.clientY),o=roomById(mode.move);if(p&&o){const[c,r]=cellAt(p);if(c===o.c&&r===o.r)press={room:o};}}
+ if(ptr.size===1){drag={x:e.clientX,y:e.clientY,moved:0};if(mode&&mode.move){const p=ptW(e.clientX,e.clientY),o=roomById(mode.move);if(p&&o){const[c,r]=cellAt(p),a=dbl(o)?axOf(o):null;if((c===o.c||a&&c===a.c)&&r===o.r)press={room:o};}}
   else if(!mode){const u=pickAt(e.clientX,e.clientY);if(u&&u.kind==='sv'){const s=svById(u.id);if(s&&s.st==='base')press={sv:s};}else if(u&&u.kind==='ani'&&!CP){const q=ANI.find(n=>n.a.id===u.id);if(q)press={ani:q};}}}
  else{drag=null;dropPress();anPut();if(carry)putBack();const[a,b]=[...ptr.values()];pinch=Math.hypot(a.x-b.x,a.y-b.y);}});
 cv.addEventListener('pointermove',e=>{if(!ptr.has(e.pointerId))return;const p=ptr.get(e.pointerId);const dx=e.clientX-p.x,dy=e.clientY-p.y;p.x=e.clientX;p.y=e.clientY;
@@ -7194,6 +7188,44 @@ const HE2=new V3(),HQ2S=new THREE.Quaternion();
 function swing2(m){if(m.k&&WH2[m.k.arma]){m.sw=0;m.sn=(m.sn||0)+1;}else m.P.ar.rotation.x=-2.4;}
 function kick2(m,v){if(m.k&&WH2[m.k.arma])m.rc=1;else m.P.ar.rotation.x-=v;}
 const muzX=k=>WH2[k]?.3+WH2[k].m:.82;
+/* ================= mover cômodos: para um espaço livre, trocando com outro, e as salas duplas andando inteiras ================= */
+/* quantos cômodos dá para alcançar a partir do portão. Vale a posição de agora, mesmo no meio do teste; a Garagem fica fora da conta porque sempre se encosta sozinha */
+function reachN(){const e=entrada(),seen=new Set([e.id]),q=[e];while(q.length){const o=q.shift(),l=nbrs(o);if(o.r===0&&!OUTR(o)){const z=roomAt(o.c+1,0);if(z)l.push(z);}for(const n of l)if(n.type!=='garagem'&&!seen.has(n.id)){seen.add(n.id);q.push(n);}}return seen.size;}
+/* cômodo de cima sem apoio, ou painel e cisterna com cômodo em cima (eles ficam sempre no alto) */
+function supN(){let n=0;for(const o of S.rooms){if(OUTR(o)||o.r>0)continue;if(o.r<0){const d=roomAt(o.c,o.r+1);if(!d||isVert(o)!==isVert(d))n++;}if(RT[o.type].surf&&roomAt(o.c,o.r-1))n++;}return n;}
+/* como a base está antes de mexer: um canto que já estava solto não trava o resto */
+let mvK='',mvV=[0,0];const mvRuim=()=>[S.rooms.length-reachN(),supN()],mvBase=()=>{const k=[frN,layN,S.rooms.length,S.time].join();if(k!==mvK){mvK=k;mvV=mvRuim();}return mvV;};
+/* sala dupla: Hospital, Refeitório e Sala de lazer com salão */
+const dbl=o=>!!o&&!!axOf(o);
+/* as duas colunas do par onde fica a coluna c, na mesma ordem em que a sala dupla está hoje */
+const dblC=(o,c)=>{const p=axPar({c});if(p==null||p>=COLS)return null;const L=Math.min(c,p);return o.c<axOf(o).c?[L,L+1]:[L+1,L];};
+/* quem vai para onde: [[cômodo, coluna, linha], ...]; null quando não cabe. mvL: sozinho ou trocando com outro; mvL2: as duas metades juntas */
+function mvL(o,c,r){if(o.c===c&&o.r===r)return null;const q=roomAt(c,r);if(axRes(c,r,o)||q&&(fixedRoom(q)||q.ax||!fits(q.type,o.c,o.r)))return null;return q?[[o,c,r],[q,o.c,o.r]]:[[o,c,r]];}
+function mvL2(o,c,r){const a=axOf(o),m=dblC(o,c);if(!m||m[0]===o.c&&r===o.r)return null;const T=[[o,m[0],r],[a,m[1],r]],Q=m.map(k=>roomAt(k,r)),F=[o.c,a.c];
+ for(let i=0;i<2;i++){const q=Q[i],z=Q[1-i];if(axRes(m[i],r,o))return null;if(!q)continue;/* um par só troca com outro par */if(q.ax||isAx(q)){if(!z||q.ax!==z.id&&z.ax!==q.id)return null;}else if(fixedRoom(q))return null;if(!fits(q.type,F[i],o.r))return null;T.push([q,F[i],o.r]);}
+ return T;}
+/* experimenta a posição nova e desfaz: ninguém pode ficar mais isolado nem mais sem apoio do que já estava */
+function mvPlan(o,c,r){if(!o||fixedRoom(o)||!fits(o.type,c,r))return null;const[u0,b0]=mvBase(),ok=L=>{if(!L)return false;const old=L.map(([x])=>[x.c,x.r]);for(const[x,nc,nr]of L){x.c=nc;x.r=nr;}const[u,b]=mvRuim();L.forEach(([x],i)=>{[x.c,x.r]=old[i];});return u<=u0&&b<=b0;};
+ if(dbl(o)){const L=mvL2(o,c,r);if(ok(L))return{L,dup:1};if(o.type!=='lazer')return null;/* a Sala de lazer também pode ir sozinha: o salão se refaz ao lado se couber */return noAx(o,()=>{const L=mvL(o,c,r);return ok(L)?{L,dup:0}:null;});}
+ const L=mvL(o,c,r);return ok(L)?{L,dup:0}:null;}
+const canMove=(o,c,r)=>!!mvPlan(o,c,r);
+/* por que não dá: [aviso inteiro, duas ou três palavras para o quadro] */
+function mvPor(o,c,r){const t=RT[o.type],q=roomAt(c,r);if(c<0||c>=COLS||SH(c)||r<-UPR||r>=ROWS)return['Aqui não cabe um cômodo.','Não cabe aqui'];if(t.surf&&r>0)return[`${rmN(o)} fica do térreo para cima.`,'Só do térreo para cima'];if(t.under&&r<=0)return[`${rmN(o)} só fica no subsolo.`,'Só no subsolo'];
+ if(axRes(c,r,o))return['Esse espaço vai juntar com a sala do lado.','Espaço reservado'];if(q&&(q.type==='entrada'||q.type==='garagem'))return[`${rmN(q)} não muda de lugar.`,'Lugar fixo'];if(q&&(q.ax||isAx(q))&&!dbl(o))return['Uma sala dupla só troca com duas salas lado a lado.','Sala dupla'];if(q&&fixedRoom(q))return[`${rmN(q)} está em obra e não pode sair agora.`,'Em obra'];if(q&&!fits(q.type,o.c,o.r))return[`${rmN(q)} não cabe no lugar de ${rmN(o)}.`,'A troca não cabe'];
+ const L=dbl(o)?mvL2(o,c,r):mvL(o,c,r);if(!L)return['Aqui não cabe um cômodo.','Não cabe aqui'];const b0=mvBase()[1],old=L.map(([x])=>[x.c,x.r]);for(const[x,nc,nr]of L){x.c=nc;x.r=nr;}const b=supN(),alone=!roomAt(c-1,r)&&!roomAt(c+1,r);L.forEach(([x],i)=>{[x.c,x.r]=old[i];});
+ return b>b0?['O cômodo de cima ficaria sem apoio, ou a cisterna e os painéis sairiam do alto. Troque com outro cômodo.','Fica sem apoio']:alone?['O cômodo precisa encostar em outro.','Longe dos outros']:['Algum cômodo ficaria sem caminho até o portão.','Fecha o caminho'];}
+const mvNao=(o,c,r)=>{const[a,b]=mvPor(o,c,r);toast(a,'bad',ico(RI[o.type][0],28,RI[o.type][1])+ico('x',20,'#f0705e')+`<b>${b}</b>`);};
+function moveRoom(o,c,r){if(S.atk){toast('Não dá para mover salas durante um ataque.','bad',ico('siren',28,'#ff5a44')+ico('move',24,'#f2c230')+ico('x',20,'#f0705e'));return false;}const P=mvPlan(o,c,r);if(!P){mvNao(o,c,r);return false;}
+ if(!P.dup)dropAx(o);const L=(P.dup?P.L:mvL(o,c,r)).map(([x,nc,nr])=>[x,nc,nr,CX(nc)-CX(x.c)]),q=L.map(z=>z[0]).find(x=>x!==o&&x.main!==o.id);for(const z of L){z[0].c=z[1];z[0].r=z[2];}
+ for(const[x,,,dx]of L){for(const s of S.sv)if(s.at===x.id&&s.st!=='exp'){s.x+=dx;if(s._c0)s._c0[0]+=dx;s.y=floorY(x.r);}for(const p of PETS)if(p.r===x.id){p.x+=dx;p.y=floorY(x.r);}roomMesh(x);boom(x,'#c9a878');}
+ rebuildDirt();updateLight();for(const s of S.sv){if(s.st==='leaving'){if(s.at!=null)goTo(s,entrada(),'out');}else if(s.at!=null){s._path=null;const h=roomById(s.at);if(h){s.x=clamp(s.x,CX(h.c)-CW(h.c)*.4,CX(h.c)+CW(h.c)*.4);s.y=floorY(h.r);}reroute(s);}else if(s.st==='coming')reroute(s);}
+ autoAx();toast(q?`${rmN(o)} e ${rmN(mainOf(q))} trocaram de lugar.`:`${rmN(o)} mudou de lugar.`,'good');return true;}
+/* arrastando: a sala vai com o dedo, e o buraco fica no lugar dela */
+let pitM=null;function pit(o){if(!pitM){pitM=new THREE.Mesh(BG(W,H,.1),new THREE.MeshBasicMaterial({color:'#17141c'}));pitM.raycast=noRay;scene.add(pitM);}pitM.visible=!!o&&o.r>0;if(o){const a=dbl(o)?axOf(o):null;pitM.scale.x=(CW(o.c)+(a?CW(a.c):0))/W;pitM.position.set(a?(CX(o.c)+CX(a.c))/2:CX(o.c),-o.r*H,ZB);}}
+function mvPos(o,x,y,z){o._g.position.set(x,y,z);if(dbl(o)){const a=axOf(o);if(a._g)a._g.position.set(x+CX(a.c)-CX(o.c),y,z);}}
+function putBack(){pit();if(!mode)clearRates();if(!carry)return;const k=carry;carry=null;tip();mark();if(k.sv){killGhost();showRoute();}else mvPos(k.room,CX(k.room.c),-k.room.r*H,0);}
+/* a moldura cobre as duas metades quando a sala é dupla */
+function markR(o,c,r,col){mark(c,r,col);const P=dbl(o)?mvPlan(o,c,r):null;if(P&&P.dup&&hlBox){const m=[P.L[0][1],P.L[1][1]];hlBox.scale.x=(CW(m[0])+CW(m[1]))/W;hlBox.position.x=(CX(m[0])+CX(m[1]))/2;}}
 /* ================= Hospital e Refeitório: depois do nível 3, a sala junta o espaço do lado e vira uma só ================= */
 /* o anexo (hosp, refei) funciona como o salão da Sala de lazer: a.main aponta para a sala principal e o.ax para o anexo */
 const AXT=['salao','hosp','refei'],isAx=o=>!!o&&AXT.includes(o.type),isInf=o=>!!o&&(o.type==='enfermaria'||o.type==='hosp');
@@ -7379,7 +7411,7 @@ const ofLinha=()=>`<p class="ofl">${ico('clock',20,'#9fdcf0')}<span>Com o jogo f
 let VGL=[],VSO=0;const veOf=v=>VGL.find(q=>q.v===v);
 /* a Garagem fica sempre depois da última sala do térreo: quando a base cresce ou ela sobe de nível, o desenho e quem está dentro vão junto */
 function gaSync(){const o=garO();if(!o)return;const A=gaC()-gaW()/2,k=endR.k+'|'+LV(o),dx=o._gA!=null?A-o._gA:0,nv=o._gk!==k;o._gA=A;o._gk=k;if(!nv||!o._g)return;if(!(Math.abs(o._g.position.x-CX(GGC))<.01)||o._gl0!==LV(o)){roomMesh(o);}o._gl0=LV(o);
- if(dx){const nv=s=>{s._path=null;s._job=null;if(s.st==='leaving')goTo(s,entrada(),'out');else if(!s.cai)reroute(s);};for(const s of S.sv){if(s.st==='exp')continue;if(s.at===o.id){s.x+=dx;if(s._c0)s._c0[0]+=dx;nv(s);}/* quem ainda está a caminho da garagem procura o lugar novo */else if(s._path&&s._path.some(w=>w.room===o.id))nv(s);}for(const p of PETS)if(p.r===o.id){p.x+=dx;p.path=null;}for(const b of bods())if(b.at===o.id)b.x+=dx;for(const q of VGL)q.x+=dx;}}
+ if(dx){const nv=s=>{s._path=null;s._job=null;if(s.st==='leaving')goTo(s,entrada(),'out');else if(!s.cai)reroute(s);};for(const s of S.sv){if(s.st==='exp')continue;if(s.at===o.id){s.x+=dx;if(s._c0)s._c0[0]+=dx;nv(s);}/* quem ainda está a caminho da garagem procura o lugar novo */else if(s._path&&s._path.some(w=>w.room===o.id))nv(s);}for(const p of PETS)if(p.r===o.id){p.x+=dx;p.path=null;}for(const q of VGL)q.x+=dx;}}
 /* buzina e motor */
 function buz(x,y,v){if(!AC||!vol||AC.state!=='running'||document.hidden)return;const t=AC.currentTime,g=AC.createGain(),f=AC.createBiquadFilter(),k=nearK(x,y)*(v||.12);if(k<.01)return;f.type='lowpass';f.frequency.value=1500;g.gain.value=0;for(const[a,b]of[[0,.13],[.2,.3]]){g.gain.setValueAtTime(0,t+a);g.gain.linearRampToValueAtTime(k,t+a+.02);g.gain.setValueAtTime(k,t+a+b);g.gain.linearRampToValueAtTime(0,t+a+b+.05);}for(const h of[392,494]){const o=AC.createOscillator();o.type='square';o.frequency.value=h;o.connect(f);o.start(t);o.stop(t+.6);}f.connect(g);g.connect(AM);}
 const carLiga=v=>{const q=veOf(v);snd('L_motor',{x:q?q.x:cam.x,y:floorY(0)+1,v:.5,r:1.5,j:0});if(q)q.li=1.2;};
@@ -8808,7 +8840,7 @@ Object.assign(ACT,{nvNuv:async()=>{if(CP||MG||MJ||PT)return;if(!await nvPull())n
 let vsH=0;document.addEventListener('visibilitychange',()=>{if(document.hidden){vsH=Date.now();nvPush(1);}else{const f=Date.now()-vsH;if(vsH&&f>180000)vrCheck(1);else if(NV.e)nvPush();}});addEventListener('online',()=>nvPush());
 setInterval(()=>{if(!document.hidden&&!HS&&Date.now()-NV.at>110000)nvPush();},15000);
 /* ================= versão nova no ar: salva e abre a nova ================= */
-const VER='3c7ed5958326';let vrN=0;
+const VER='680001398fe6';let vrN=0;
 async function vrCheck(ja){if(!VER||document.hidden)return;try{const r=await fetch('/versao.txt',{cache:'no-store'});if(!r.ok)return;const v=(await r.text()).trim();if(!/^[\w.-]{4,40}$/.test(v)||v===VER)return;}catch(e){return;}vrN=1;if(HS||ja)vrGo();else ntHud();}
 async function vrGo(){if(CP||MG||MJ||PT||BT)return;try{const k='refugioZ_ver',l=+sessionStorage.getItem(k)||0;if(Date.now()-l<60000)return;sessionStorage.setItem(k,Date.now());}catch(e){return;}if(!HS)save(true);await Promise.race([nvPush(),new Promise(z=>setTimeout(z,2500))]);location.reload();}
 ACT.vrGo=()=>{try{sessionStorage.removeItem('refugioZ_ver');}catch(e){}vrGo();};setInterval(()=>vrCheck(),600000);
