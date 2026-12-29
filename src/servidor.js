@@ -10,7 +10,7 @@
    ============================================================================ */
 import { DurableObject } from 'cloudflare:workers';
 
-const HORA = 3600e3, DIA = 24 * HORA, MUITO = 1e7, TAM = 420000;
+const HORA = 3600e3, DIA = 24 * HORA, MUITO = 1e7, TAM = 420000, CAMPN = 30; // CAMPN: a campanha vale para quem tem mais gente do que isso
 /* conferência do código do dono. O código em si fica só com o dono do jogo */
 const DONO = '24d7df92333a387fdebcf4cb3b20cbf2cc12f1faf1feb81b37313fc855884a86';
 
@@ -114,7 +114,7 @@ export async function fecha8291(texto, p256dh, auth) {
 }
 /* o que cada mensagem diz na barra do celular */
 const AVISO = {
-  ataque: d => d.r === 'ganhou' ? ['Sua base foi atacada!', d.de.nome + ' venceu e levou itens.'] : d.r === 'fuga' ? ['Sua base foi atacada!', d.de.nome + ' atacou e fugiu.'] : ['Sua base resistiu!', d.de.nome + ' atacou e não conseguiu.'],
+  ataque: d => { const c = d.cai && d.cai.length ? ' Tem gente caída esperando a maca.' : ''; return d.r === 'ganhou' ? ['Sua base foi atacada!', d.de.nome + ' venceu e levou itens.' + c] : d.r === 'fuga' ? ['Sua base foi atacada!', d.de.nome + ' atacou e fugiu.' + c] : ['Sua base resistiu!', d.de.nome + ' atacou e não conseguiu.' + c]; },
   venda: d => ['Venda na sua loja', d.de.nome + ' comprou de você. Venha receber as fichas.'], compra: d => ['Sua loja comprou', d.de.nome + ' vendeu o que você queria.'],
   presente: d => ['Chegou um presente', d.de.nome + ' mandou itens para você.'], pedido: d => ['Pedido para entrar', d.de.nome + ' quer entrar na sua união.'],
   aceito: d => ['Você entrou na união', 'Agora você faz parte da ' + d.un + '.'], troca: d => ['Proposta de troca', d.de.nome + ' quer trocar com você.'],
@@ -245,7 +245,7 @@ export class Mundo extends DurableObject {
   }
 
   /* fecha uma luta e acerta honras, saque e avisos */
-  fecha(id, res, q) {
+  fecha(id, res, q, cai) {
     const t = Date.now(), l = this.one('select * from luta where id=?', id); if (!l || l.fim) return null;
     const a = this.jog(l.atk), d = this.jog(l.def), e = 1 / (1 + 10 ** ((d.hon - a.hon) / 400));
     let xa, xd, f = 0;
@@ -258,7 +258,7 @@ export class Mundo extends DurableObject {
     this.all('update luta set fim=?,r=?,saque=?,ha=?,hd=?,da=?,dd=? where id=?', t, res, JSON.stringify(s), a.hon, d.hon, xa, xd, id);
     this.all('update jog set hon=hon+?,vit=vit+?,der=der+? where id=?', xa, g, 1 - g, a.id);
     this.all('update jog set hon=max(0,hon+?),dvit=dvit+?,dder=dder+?,prot=?,est=? where id=?', xd, 1 - g, g, g ? Math.max(d.prot, t + 8 * HORA) : d.prot, JSON.stringify(est), d.id);
-    this.avisa(d.id, 'ataque', { de: this.cartao(a), r: res, hon: xd, perda: s }, null);
+    this.avisa(d.id, 'ataque', { de: this.cartao(a), r: res, hon: xd, perda: s, ...(cai && cai.length ? { cai } : {}) }, null);
     return { ok: true, r: res, hon: xa, saque: s, total: a.hon + xa };
   }
 
@@ -347,15 +347,16 @@ export class Mundo extends DurableObject {
         if (f === 'ver') o = this.porPub(p.id);
         else {
           const v = JSON.stringify((Array.isArray(p.vistos) ? p.vistos : []).filter(x => typeof x === 'string').slice(-400)), mx = (this.one('select max(id) as m from jog') || {}).m || 1, r = 1 + Math.floor(Math.random() * mx);
-          const q = c => this.one(`select * from jog where id${c}? and id<>? and ban=0 and tem=1 and (un is null or un<>?) and pub not in(select value from json_each(?)) order by id limit 1`, r, j.id, j.un || 0, v);
-          o = q('>=') || q('<');
+          /* primeiro quem dá para atacar valendo; depois quem está protegido ou ainda é pequeno; por último quem é da mesma união, para treinar */
+          const q = (w, ...a) => { for (const c of ['>=', '<']) { const o = this.one(`select * from jog where id${c}? and id<>? and ban=0 and tem=1 and pub not in(select value from json_each(?)) and ${w} order by id limit 1`, r, j.id, v, ...a); if (o) return o; } return null; };
+          const un = j.un || 0; o = q('(un is null or un<>?) and prot<=? and pop>? and not exists(select 1 from luta where atk=? and def=jog.id and em>?)', un, t, CAMPN, j.id, t - 3 * HORA) || q('(un is null or un<>?)', un) || (un ? q('un=?', un) : null);
         }
         const b = o && this.one('select snap from base where jog=?', o.id);
-        return b ? { ok: true, j: this.cartao(o), snap: ler(b.snap, null), agora: t } : { ok: true, fim: true };
+        return b ? { ok: true, j: this.cartao(o), snap: ler(b.snap, null), agora: t } : { ok: true, fim: true, n: this.one('select count(*) as n from jog where tem=1 and ban=0 and id<>?', j.id).n };
       }
       case 'atacar': {
         const o = this.porPub(p.id); if (!o || o.id === j.id || !o.tem) return er('sumiu');
-        if (o.prot > t) return er('protegido'); if (o.un && o.un === j.un) return er('aliado');
+        if (o.prot > t) return er('protegido'); if (o.un && o.un === j.un) return er('aliado'); if (j.pop <= CAMPN) return er('poucos'); if (o.pop <= CAMPN) return er('pequena');
         if (this.one('select 1 as x from luta where atk=? and fim is null', j.id)) return er('ocupado');
         if (this.one('select 1 as x from luta where def=? and fim is null and em>?', o.id, t - 30 * 60000)) return er('ocupado');
         if (this.one('select 1 as x from luta where atk=? and def=? and em>?', j.id, o.id, t - 3 * HORA)) return er('recente');
@@ -368,7 +369,7 @@ export class Mundo extends DurableObject {
         const l = this.one('select * from luta where id=? and atk=? and fim is null', int(p.luta), j.id); if (!l) return er('luta');
         let r = p.r; if (r !== 'ganhou' && r !== 'perdeu' && r !== 'fuga') return er('dados');
         if (r === 'ganhou' && l.em > t - 12000) r = 'fuga';
-        return this.fecha(l.id, r, int(p.q, 0));
+        return this.fecha(l.id, r, int(p.q, 0), Array.isArray(p.cd) ? p.cd.filter(x => Number.isSafeInteger(x) && x > 0).slice(0, 30) : []);
       }
 
       /* ------------------------------------------------ loja do jogador */
@@ -577,7 +578,7 @@ export class Mundo extends DurableObject {
       }
       case 'adm_ban': { const o = this.one('update jog set ban=? where pub=? and adm=0 returning id,ban', p.v === false ? 0 : 1, txt(p.id).toUpperCase()); if (o && o.ban) for (const w of this.ligados(o.id)) w.close(1008, 'conta'); this.guarda.clear(); break; }
       case 'adm_nome': { const o = this.one('select * from jog where pub=?', txt(p.id).toUpperCase()); if (!o) return er('sumiu'); const n = 'Jogador ' + o.pub.slice(0, 5); this.all('update jog set nome=?,nomel=?,abr=? where id=?', n, n.toLowerCase(), 'Refúgio ' + o.pub.slice(0, 5), o.id); this.guarda.clear(); break; }
-      case 'adm_ver': return { ok: true, jog: this.one('select count(*) as n from jog').n, hoje: this.one('select count(*) as n from jog where visto>?', t - DIA).n, cods: this.all('select cod as c,n,usados>=usos as u from cod order by criado desc limit 30').map(c => ({ ...c, u: !!c.u })) };
+      case 'adm_ver': return { ok: true, jog: this.one('select count(*) as n from jog').n, hoje: this.one('select count(*) as n from jog where visto>?', t - DIA).n, bases: this.one('select count(*) as n from jog where tem=1 and ban=0').n, grandes: this.one('select count(*) as n from jog where tem=1 and ban=0 and pop>?', CAMPN).n, jogos: this.one('select count(*) as n from cofre').n, cods: this.all('select cod as c,n,usados>=usos as u from cod order by criado desc limit 30').map(c => ({ ...c, u: !!c.u })) };
       default: return er('funcao');
     }
     return { ok: true };
